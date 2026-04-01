@@ -12,6 +12,7 @@ import {
   resolveCodexApiCredentials,
   resolveProviderRequest,
 } from './providerConfig.js'
+import { getOpenCodeProviderSelection } from '../../utils/opencodeConfig.js'
 
 const tempDirs: string[] = []
 
@@ -28,6 +29,14 @@ function createTempAuthJson(payload: Record<string, unknown>): string {
   const authPath = join(dir, 'auth.json')
   writeFileSync(authPath, JSON.stringify(payload), 'utf8')
   return authPath
+}
+
+function createTempOpenCodeConfig(payload: Record<string, unknown>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'openclaude-opencode-'))
+  tempDirs.push(dir)
+  const configPath = join(dir, 'config.json')
+  writeFileSync(configPath, JSON.stringify(payload), 'utf8')
+  return configPath
 }
 
 async function collectStreamEventTypes(responseText: string): Promise<string[]> {
@@ -68,6 +77,192 @@ describe('Codex provider config', () => {
     expect(credentials.apiKey).toBe('header.payload.signature')
     expect(credentials.accountId).toBe('acct_test')
     expect(credentials.source).toBe('auth.json')
+  })
+
+  test('resolves provider-prefixed models from OpenCode config', () => {
+    const configPath = createTempOpenCodeConfig({
+      model: 'qpilot/anthropic::claude-4-6-sonnet',
+      provider: {
+        qpilot: {
+          api: 'https://qpilot-api.qualcomm.com/v1',
+          env: ['QPILOT_API_KEY'],
+          models: {
+            'anthropic::claude-4-6-sonnet': {
+              name: 'Claude 4.6 Sonnet (via QPilot)',
+            },
+          },
+        },
+      },
+    })
+
+    const prevConfigPath = process.env.OPENCODE_CONFIG_PATH
+    const prevQpilotKey = process.env.QPILOT_API_KEY
+    process.env.OPENCODE_CONFIG_PATH = configPath
+    process.env.QPILOT_API_KEY = 'qpilot-key'
+    try {
+      const request = resolveProviderRequest({
+        model: 'qpilot/anthropic::claude-4-6-sonnet',
+      })
+      expect(request.baseUrl).toBe('https://qpilot-api.qualcomm.com/v1')
+      expect(request.resolvedModel).toBe('anthropic::claude-4-6-sonnet')
+      expect(request.apiKey).toBe('qpilot-key')
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.OPENCODE_CONFIG_PATH
+      } else {
+        process.env.OPENCODE_CONFIG_PATH = prevConfigPath
+      }
+      if (prevQpilotKey === undefined) {
+        delete process.env.QPILOT_API_KEY
+      } else {
+        process.env.QPILOT_API_KEY = prevQpilotKey
+      }
+    }
+  })
+
+  test('uses OpenCode default model when OPENAI_MODEL is unset', () => {
+    const configPath = createTempOpenCodeConfig({
+      model: 'qgenie/QGenie-Coder',
+      provider: {
+        qgenie: {
+          api: 'https://qgenie-api.qualcomm.com/v1',
+          models: {
+            'QGenie-Coder': {
+              name: 'QGenie Coder',
+            },
+          },
+        },
+      },
+    })
+
+    const previousModel = process.env.OPENAI_MODEL
+    const previousConfigPath = process.env.OPENCODE_CONFIG_PATH
+    process.env.OPENCODE_CONFIG_PATH = configPath
+    delete process.env.OPENAI_MODEL
+    try {
+      const request = resolveProviderRequest()
+      expect(request.requestedModel).toBe('qgenie/QGenie-Coder')
+      expect(request.resolvedModel).toBe('QGenie-Coder')
+      expect(request.baseUrl).toBe('https://qgenie-api.qualcomm.com/v1')
+    } finally {
+      if (previousConfigPath === undefined) {
+        delete process.env.OPENCODE_CONFIG_PATH
+      } else {
+        process.env.OPENCODE_CONFIG_PATH = previousConfigPath
+      }
+      if (previousModel === undefined) {
+        delete process.env.OPENAI_MODEL
+      } else {
+        process.env.OPENAI_MODEL = previousModel
+      }
+    }
+  })
+
+  test('routes qgenie codex models to responses transport', () => {
+    const configPath = createTempOpenCodeConfig({
+      provider: {
+        qgenie: {
+          api: 'https://qgenie-api.qualcomm.com/v1',
+          env: ['QPILOT_API_KEY'],
+          models: {
+            'azure::gpt-5.3-codex': {
+              name: 'azure::gpt-5.3-codex',
+            },
+          },
+        },
+      },
+    })
+
+    const prevConfigPath = process.env.OPENCODE_CONFIG_PATH
+    process.env.OPENCODE_CONFIG_PATH = configPath
+    try {
+      const request = resolveProviderRequest({
+        model: 'qgenie/azure::gpt-5.3-codex',
+      })
+      expect(request.transport).toBe('codex_responses')
+      expect(request.baseUrl).toBe('https://qgenie-api.qualcomm.com/v1')
+      expect(request.providerKey).toBe('qgenie')
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.OPENCODE_CONFIG_PATH
+      } else {
+        process.env.OPENCODE_CONFIG_PATH = prevConfigPath
+      }
+    }
+  })
+
+  test('propagates provider headers from OpenCode options', () => {
+    const configPath = createTempOpenCodeConfig({
+      provider: {
+        qpilot: {
+          api: 'https://qpilot-api.qualcomm.com/v1',
+          options: {
+            headers: {
+              'x-test-header': 'value1',
+            },
+          },
+          models: {
+            'anthropic::claude-4-6-sonnet': {
+              name: 'Claude 4.6 Sonnet (via QPilot)',
+            },
+          },
+        },
+      },
+    })
+
+    const prevConfigPath = process.env.OPENCODE_CONFIG_PATH
+    process.env.OPENCODE_CONFIG_PATH = configPath
+    try {
+      const request = resolveProviderRequest({
+        model: 'qpilot/anthropic::claude-4-6-sonnet',
+      })
+      expect(request.extraHeaders).toEqual({ 'x-test-header': 'value1' })
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.OPENCODE_CONFIG_PATH
+      } else {
+        process.env.OPENCODE_CONFIG_PATH = prevConfigPath
+      }
+    }
+  })
+
+  test('reads CA cert path from OpenCode provider options', () => {
+    const configPath = createTempOpenCodeConfig({
+      model: 'qpilot/anthropic::claude-4-6-sonnet',
+      provider: {
+        qpilot: {
+          api: 'https://qpilot-api.qualcomm.com/v1',
+          options: {
+            caCertPath: '/etc/ssl/certs/ca-certificates.crt',
+          },
+          models: {
+            'anthropic::claude-4-6-sonnet': {
+              name: 'Claude 4.6 Sonnet (via QPilot)',
+            },
+          },
+        },
+      },
+    })
+
+    const prevConfigPath = process.env.OPENCODE_CONFIG_PATH
+    process.env.OPENCODE_CONFIG_PATH = configPath
+    try {
+      const request = resolveProviderRequest({
+        model: 'qpilot/anthropic::claude-4-6-sonnet',
+      })
+      const selection = getOpenCodeProviderSelection({
+        model: 'qpilot/anthropic::claude-4-6-sonnet',
+      })
+      expect(request.baseUrl).toBe('https://qpilot-api.qualcomm.com/v1')
+      expect(request.resolvedModel).toBe('anthropic::claude-4-6-sonnet')
+      expect(selection?.caCertPath).toBe('/etc/ssl/certs/ca-certificates.crt')
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.OPENCODE_CONFIG_PATH
+      } else {
+        process.env.OPENCODE_CONFIG_PATH = prevConfigPath
+      }
+    }
   })
 })
 

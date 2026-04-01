@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { getOpenCodeProviderSelection } from '../../utils/opencodeConfig.js'
 
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 export const DEFAULT_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
@@ -31,6 +32,9 @@ export type ResolvedProviderRequest = {
   requestedModel: string
   resolvedModel: string
   baseUrl: string
+  apiKey?: string
+  providerKey?: string
+  extraHeaders?: Record<string, string>
   reasoning?: {
     effort: ReasoningEffort
   }
@@ -176,19 +180,36 @@ export function resolveProviderRequest(options?: {
   baseUrl?: string
   fallbackModel?: string
 }): ResolvedProviderRequest {
-  const requestedModel =
-    options?.model?.trim() ||
-    process.env.OPENAI_MODEL?.trim() ||
-    options?.fallbackModel?.trim() ||
-    'gpt-4o'
-  const descriptor = parseModelDescriptor(requestedModel)
   const rawBaseUrl =
     options?.baseUrl ??
     process.env.OPENAI_BASE_URL ??
     process.env.OPENAI_API_BASE ??
     undefined
+  const configuredModel = options?.model?.trim() || process.env.OPENAI_MODEL?.trim()
+  const openCodeSelection = getOpenCodeProviderSelection({
+    model: configuredModel,
+    baseUrl: rawBaseUrl,
+  })
+  const requestedModel =
+    configuredModel ||
+    openCodeSelection?.requestedModel ||
+    options?.fallbackModel?.trim() ||
+    'gpt-4o'
+  const resolvedModelInput =
+    openCodeSelection?.resolvedModel || requestedModel
+  const descriptor = parseModelDescriptor(resolvedModelInput)
+  // Transport selection:
+  // - Explicit config transport (set via opencode.json) wins.
+  // - qpilot/qgenie codex models use responses transport (matches OpenCode).
+  // - Codex aliases (codexplan/codexspark) and chatgpt.com codex URL use codex_responses.
+  // - Everything else uses chat_completions.
   const transport: ProviderTransport =
-    isCodexAlias(requestedModel) || isCodexBaseUrl(rawBaseUrl)
+    openCodeSelection?.transport === 'codex_responses' ||
+    ((openCodeSelection?.providerKey === 'qgenie' ||
+      openCodeSelection?.providerKey === 'qpilot') &&
+      resolvedModelInput.toLowerCase().includes('codex')) ||
+    isCodexAlias(resolvedModelInput) ||
+    isCodexBaseUrl(rawBaseUrl ?? openCodeSelection?.baseUrl)
       ? 'codex_responses'
       : 'chat_completions'
 
@@ -196,8 +217,15 @@ export function resolveProviderRequest(options?: {
     transport,
     requestedModel,
     resolvedModel: descriptor.baseModel,
+    // Prefer the API key resolved from the provider config (e.g. QPILOT_API_KEY).
+    // Fall back to OPENAI_API_KEY only when no provider-specific key is configured.
+    apiKey:
+      openCodeSelection?.apiKey ?? asTrimmedString(process.env.OPENAI_API_KEY),
+    providerKey: openCodeSelection?.providerKey,
+    extraHeaders: openCodeSelection?.headers,
     baseUrl:
       (rawBaseUrl ??
+        openCodeSelection?.baseUrl ??
         (transport === 'codex_responses'
           ? DEFAULT_CODEX_BASE_URL
           : DEFAULT_OPENAI_BASE_URL)

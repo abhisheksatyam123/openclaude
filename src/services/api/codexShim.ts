@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from 'node:crypto'
 import type {
   ResolvedCodexCredentials,
   ResolvedProviderRequest,
@@ -385,6 +386,21 @@ function convertToolChoice(toolChoice: unknown): unknown {
   return undefined
 }
 
+function qgenieCodexHeaders(): Record<string, string> {
+  const turnId = randomUUID()
+  return {
+    originator: 'codex_cli_rs',
+    version: '0.1.12',
+    'user-agent': 'x86_64 / linux / terminal / qgenie_cli / 0.1.12',
+    session_id: randomUUID(),
+    'x-codex-turn-metadata': JSON.stringify({
+      turn_id: turnId,
+      sandbox: 'none',
+    }),
+    'x-encrypted-key': randomBytes(32).toString('hex'),
+  }
+}
+
 export async function performCodexRequest(options: {
   request: ResolvedProviderRequest
   credentials: ResolvedCodexCredentials
@@ -454,6 +470,13 @@ export async function performCodexRequest(options: {
     'Content-Type': 'application/json',
     ...options.defaultHeaders,
     Authorization: `Bearer ${options.credentials.apiKey}`,
+  }
+  if (
+    (options.request.providerKey === 'qgenie' ||
+      options.request.providerKey === 'qpilot') &&
+    options.request.resolvedModel.toLowerCase().includes('codex')
+  ) {
+    Object.assign(headers, qgenieCodexHeaders(), headers)
   }
   if (options.credentials.accountId) {
     headers['chatgpt-account-id'] = options.credentials.accountId

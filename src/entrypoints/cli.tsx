@@ -3,6 +3,10 @@ import {
   resolveCodexApiCredentials,
   resolveProviderRequest,
 } from '../services/api/providerConfig.js'
+import {
+  getOpenCodeProviderSelection,
+  hasOpenCodeProviderConfig,
+} from '../utils/opencodeConfig.js'
 
 // Bugfix for corepack auto-pinning, which adds yarnpkg to peoples' package.jsons
 // eslint-disable-next-line custom-rules/no-top-level-side-effects
@@ -29,6 +33,22 @@ if (feature('ABLATION_BASELINE') && process.env.CLAUDE_CODE_ABLATION_BASELINE) {
   }
 }
 
+// Auto-enable OpenAI-compatible provider mode when OpenCode config exists.
+if (!process.env.CLAUDE_CODE_USE_OPENAI && hasOpenCodeProviderConfig()) {
+  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+}
+
+const openCodeSelectionForTls = getOpenCodeProviderSelection({
+  model: process.env.OPENAI_MODEL,
+  baseUrl: process.env.OPENAI_BASE_URL,
+})
+if (
+  !process.env.NODE_EXTRA_CA_CERTS &&
+  openCodeSelectionForTls?.caCertPath
+) {
+  process.env.NODE_EXTRA_CA_CERTS = openCodeSelectionForTls.caCertPath
+}
+
 function isEnvTruthy(value: string | undefined): boolean {
   if (!value) return false
   const normalized = value.trim().toLowerCase()
@@ -46,7 +66,10 @@ function isLocalProviderUrl(baseUrl: string | undefined): boolean {
 }
 
 function validateProviderEnvOrExit(): void {
-  if (!isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)) {
+  if (
+    !isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) &&
+    !hasOpenCodeProviderConfig()
+  ) {
     return
   }
 
@@ -54,8 +77,9 @@ function validateProviderEnvOrExit(): void {
     model: process.env.OPENAI_MODEL,
     baseUrl: process.env.OPENAI_BASE_URL,
   })
+  const effectiveApiKey = request.apiKey?.trim() ?? ''
 
-  if (process.env.OPENAI_API_KEY === 'SUA_CHAVE') {
+  if ((process.env.OPENAI_API_KEY ?? '').trim() === 'SUA_CHAVE' && !effectiveApiKey) {
     console.error('Invalid OPENAI_API_KEY: placeholder value SUA_CHAVE detected. Set a real key or unset for local providers.')
     process.exit(1)
   }
@@ -76,7 +100,7 @@ function validateProviderEnvOrExit(): void {
     return
   }
 
-  if (!process.env.OPENAI_API_KEY && !isLocalProviderUrl(request.baseUrl)) {
+  if (!effectiveApiKey && !isLocalProviderUrl(request.baseUrl)) {
     console.error('OPENAI_API_KEY is required when CLAUDE_CODE_USE_OPENAI=1 and OPENAI_BASE_URL is not local.')
     process.exit(1)
   }

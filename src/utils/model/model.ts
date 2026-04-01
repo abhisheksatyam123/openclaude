@@ -28,10 +28,20 @@ import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
 import { capitalize } from '../stringUtils.js'
+import { getOpenCodeProviderSelection } from '../opencodeConfig.js'
 
 export type ModelShortName = string
 export type ModelName = string
 export type ModelSetting = ModelName | ModelAlias | null
+
+function getOpenAIConfiguredModel(fallback: string): string {
+  const configuredModel = process.env.OPENAI_MODEL?.trim()
+  const resolved = getOpenCodeProviderSelection({
+    model: configuredModel,
+    baseUrl: process.env.OPENAI_BASE_URL,
+  })
+  return resolved?.resolvedModel ?? configuredModel ?? fallback
+}
 
 export function getSmallFastModel(): ModelName {
   if (process.env.ANTHROPIC_SMALL_FAST_MODEL) return process.env.ANTHROPIC_SMALL_FAST_MODEL
@@ -41,7 +51,7 @@ export function getSmallFastModel(): ModelName {
   }
   // For OpenAI provider, use OPENAI_MODEL or a sensible default
   if (getAPIProvider() === 'openai') {
-    return process.env.OPENAI_MODEL || 'gpt-4o-mini'
+    return getOpenAIConfiguredModel('gpt-4o-mini')
   }
   return getDefaultHaikuModel()
 }
@@ -121,7 +131,7 @@ export function getDefaultOpusModel(): ModelName {
   }
   // OpenAI provider: use user-specified model or default
   if (getAPIProvider() === 'openai') {
-    return process.env.OPENAI_MODEL || 'gpt-4o'
+    return getOpenAIConfiguredModel('gpt-4o')
   }
   // 3P providers (Bedrock, Vertex, Foundry) — kept as a separate branch
   // even when values match, since 3P availability lags firstParty and
@@ -143,7 +153,7 @@ export function getDefaultSonnetModel(): ModelName {
   }
   // OpenAI provider
   if (getAPIProvider() === 'openai') {
-    return process.env.OPENAI_MODEL || 'gpt-4o'
+    return getOpenAIConfiguredModel('gpt-4o')
   }
   // Default to Sonnet 4.5 for 3P since they may not have 4.6 yet
   if (getAPIProvider() !== 'firstParty') {
@@ -163,7 +173,7 @@ export function getDefaultHaikuModel(): ModelName {
   }
   // OpenAI provider
   if (getAPIProvider() === 'openai') {
-    return process.env.OPENAI_MODEL || 'gpt-4o-mini'
+    return getOpenAIConfiguredModel('gpt-4o-mini')
   }
 
   // Haiku 4.5 is available on all platforms (first-party, Foundry, Bedrock, Vertex)
@@ -215,7 +225,7 @@ export function getDefaultMainLoopModelSetting(): ModelName | ModelAlias {
   }
   // OpenAI provider: always use the configured OpenAI model
   if (getAPIProvider() === 'openai') {
-    return process.env.OPENAI_MODEL || 'gpt-4o'
+    return getOpenAIConfiguredModel('gpt-4o')
   }
 
   // Ants default to defaultModel from flag config, or Opus 1M if not configured

@@ -1,4 +1,5 @@
 import { getSettings_DEPRECATED } from '../settings/settings.js'
+import { getOpenCodeModelOptions } from '../opencodeConfig.js'
 import { isModelAlias, isModelFamilyAlias } from './aliases.js'
 import { parseUserSpecifiedModel } from './model.js'
 import { resolveOverriddenModel } from './modelStrings.js'
@@ -98,6 +99,25 @@ function familyHasSpecificEntries(
  * 3. Full model IDs ("claude-opus-4-5-20251101") — exact match only
  */
 export function isModelAllowed(model: string): boolean {
+  // Always allow any model defined in the opencode config (qpilot, qgenie, etc.)
+  // These are provider-scoped strings like "qpilot/azure::gpt-5.4" or bare model
+  // names that resolve to a configured provider.
+  const openCodeModels = getOpenCodeModelOptions()
+  if (openCodeModels.length > 0) {
+    const normalizedInput = model.trim().toLowerCase()
+    const isOpenCodeModel = openCodeModels.some(
+      opt => opt.value.toLowerCase() === normalizedInput,
+    )
+    if (isOpenCodeModel) return true
+    // Also allow bare model IDs (without provider prefix) if they exist in any provider
+    const bareMatch = openCodeModels.some(opt => {
+      const slashIdx = opt.value.indexOf('/')
+      const bareModel = slashIdx >= 0 ? opt.value.slice(slashIdx + 1) : opt.value
+      return bareModel.toLowerCase() === normalizedInput
+    })
+    if (bareMatch) return true
+  }
+
   const settings = getSettings_DEPRECATED() || {}
   const { availableModels } = settings
   if (!availableModels) {

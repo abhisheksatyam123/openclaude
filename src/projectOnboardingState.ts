@@ -17,8 +17,8 @@ export type Step = {
 }
 
 export function getSteps(): Step[] {
-  const hasClaudeMd = getFsImplementation().existsSync(
-    join(getCwd(), 'CLAUDE.md'),
+  const hasAgentMd = getFsImplementation().existsSync(
+    join(getCwd(), 'AGENT.md'),
   )
   const isWorkspaceDirEmpty = isDirEmpty(getCwd())
 
@@ -32,8 +32,8 @@ export function getSteps(): Step[] {
     },
     {
       key: 'claudemd',
-      text: 'Run /init to create a CLAUDE.md file with instructions for Claude',
-      isComplete: hasClaudeMd,
+      text: 'Run /init to create an AGENT.md file with instructions for Q-code',
+      isComplete: hasAgentMd,
       isCompletable: true,
       isEnabled: !isWorkspaceDirEmpty,
     },

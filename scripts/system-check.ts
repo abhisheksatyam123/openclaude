@@ -7,6 +7,21 @@ import {
   resolveProviderRequest,
   isLocalProviderUrl as isProviderLocalUrl,
 } from '../src/services/api/providerConfig.js'
+import {
+  getOpenCodeProviderSelection,
+  hasOpenCodeProviderConfig,
+} from '../src/utils/opencodeConfig.js'
+
+const openCodeSelectionForTls = getOpenCodeProviderSelection({
+  model: process.env.OPENAI_MODEL,
+  baseUrl: process.env.OPENAI_BASE_URL,
+})
+if (
+  !process.env.NODE_EXTRA_CA_CERTS &&
+  openCodeSelectionForTls?.caCertPath
+) {
+  process.env.NODE_EXTRA_CA_CERTS = openCodeSelectionForTls.caCertPath
+}
 
 type CheckResult = {
   ok: boolean
@@ -129,7 +144,8 @@ function checkGeminiEnv(): CheckResult[] {
 function checkOpenAIEnv(): CheckResult[] {
   const results: CheckResult[] = []
   const useGemini = isTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
-  const useOpenAI = isTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  const useOpenAI =
+    isTruthy(process.env.CLAUDE_CODE_USE_OPENAI) || hasOpenCodeProviderConfig()
 
   if (useGemini) {
     return checkGeminiEnv()
@@ -181,11 +197,12 @@ function checkOpenAIEnv(): CheckResult[] {
   }
 
   const key = process.env.OPENAI_API_KEY
-  if (key === 'SUA_CHAVE') {
+  const effectiveKey = request.apiKey
+  if ((key ?? '').trim() === 'SUA_CHAVE' && !effectiveKey) {
     results.push(fail('OPENAI_API_KEY', 'Placeholder value detected: SUA_CHAVE.'))
-  } else if (!key && !isLocalBaseUrl(request.baseUrl)) {
+  } else if (!effectiveKey && !isLocalBaseUrl(request.baseUrl)) {
     results.push(fail('OPENAI_API_KEY', 'Missing key for non-local provider URL.'))
-  } else if (!key) {
+  } else if (!effectiveKey) {
     results.push(pass('OPENAI_API_KEY', 'Not set (allowed for local providers like Ollama/LM Studio).'))
   } else {
     results.push(pass('OPENAI_API_KEY', 'Configured.'))
@@ -196,7 +213,8 @@ function checkOpenAIEnv(): CheckResult[] {
 
 async function checkBaseUrlReachability(): Promise<CheckResult> {
   const useGemini = isTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
-  const useOpenAI = isTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  const useOpenAI =
+    isTruthy(process.env.CLAUDE_CODE_USE_OPENAI) || hasOpenCodeProviderConfig()
 
   if (!useGemini && !useOpenAI) {
     return pass('Provider reachability', 'Skipped (OpenAI-compatible mode disabled).')
@@ -247,8 +265,8 @@ async function checkBaseUrlReachability(): Promise<CheckResult> {
       })
     } else if (useGemini && (process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY)) {
       headers.Authorization = `Bearer ${process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY}`
-    } else if (process.env.OPENAI_API_KEY) {
-      headers.Authorization = `Bearer ${process.env.OPENAI_API_KEY}`
+    } else if (request.apiKey) {
+      headers.Authorization = `Bearer ${request.apiKey}`
     }
 
     const response = await fetch(endpoint, {
@@ -272,7 +290,11 @@ async function checkBaseUrlReachability(): Promise<CheckResult> {
 }
 
 function checkOllamaProcessorMode(): CheckResult {
-  if (!isTruthy(process.env.CLAUDE_CODE_USE_OPENAI) || isTruthy(process.env.CLAUDE_CODE_USE_GEMINI)) {
+  if (
+    (!isTruthy(process.env.CLAUDE_CODE_USE_OPENAI) &&
+      !hasOpenCodeProviderConfig()) ||
+    isTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
+  ) {
     return pass('Ollama processor mode', 'Skipped (OpenAI-compatible mode disabled).')
   }
 
@@ -324,10 +346,12 @@ function serializeSafeEnvSummary(): Record<string, string | boolean> {
     baseUrl: process.env.OPENAI_BASE_URL,
   })
   return {
-    CLAUDE_CODE_USE_OPENAI: isTruthy(process.env.CLAUDE_CODE_USE_OPENAI),
+    CLAUDE_CODE_USE_OPENAI:
+      isTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+      hasOpenCodeProviderConfig(),
     OPENAI_MODEL: process.env.OPENAI_MODEL ?? '(unset)',
     OPENAI_BASE_URL: request.baseUrl,
-    OPENAI_API_KEY_SET: Boolean(process.env.OPENAI_API_KEY),
+    OPENAI_API_KEY_SET: Boolean(request.apiKey),
     CODEX_API_KEY_SET: Boolean(resolveCodexApiCredentials(process.env).apiKey),
   }
 }

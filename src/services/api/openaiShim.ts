@@ -25,6 +25,7 @@ import {
   type ShimCreateParams,
 } from './codexShim.js'
 import {
+  isCodexBaseUrl,
   resolveCodexApiCredentials,
   resolveProviderRequest,
 } from './providerConfig.js'
@@ -44,6 +45,11 @@ interface OpenAIMessage {
     id: string
     type: 'function'
     function: { name: string; arguments: string }
+    extra_content?: {
+      google?: {
+        thought_signature?: string
+      }
+    }
   }>
   tool_call_id?: string
   name?: string
@@ -127,7 +133,12 @@ function convertContentBlocks(
 function convertMessages(
   messages: Array<{ role: string; message?: { role?: string; content?: unknown }; content?: unknown }>,
   system: unknown,
+  model?: string,
 ): OpenAIMessage[] {
+  const isGemini3Model =
+    (model ?? '').toLowerCase().includes('gemini-3') &&
+    !(model ?? '').toLowerCase().includes('gemini-2')
+
   const result: OpenAIMessage[] = []
 
   // System message first
@@ -191,6 +202,15 @@ function convertMessages(
         if (toolUses.length > 0) {
           assistantMsg.tool_calls = toolUses.map(
             (tu: { id?: string; name?: string; input?: unknown }) => ({
+              ...(isGemini3Model
+                ? {
+                    extra_content: {
+                      google: {
+                        thought_signature: 'skip_thought_signature_validator',
+                      },
+                    },
+                  }
+                : {}),
               id: tu.id ?? `call_${Math.random().toString(36).slice(2)}`,
               type: 'function' as const,
               function: {
@@ -250,6 +270,11 @@ interface OpenAIStreamChunk {
         id?: string
         type?: string
         function?: { name?: string; arguments?: string }
+        extra_content?: {
+          google?: {
+            thought_signature?: string
+          }
+        }
       }>
     }
     finish_reason: string | null
@@ -551,27 +576,38 @@ class OpenAIShimMessages {
     options?: { signal?: AbortSignal; headers?: Record<string, string> },
   ): Promise<Response> {
     if (request.transport === 'codex_responses') {
-      const credentials = resolveCodexApiCredentials()
+      const isChatgptCodex = isCodexBaseUrl(request.baseUrl)
+      const credentials = isChatgptCodex
+        ? resolveCodexApiCredentials()
+        : {
+            apiKey: request.apiKey ?? process.env.OPENAI_API_KEY ?? '',
+            source: 'env' as const,
+          }
       if (!credentials.apiKey) {
-        const authHint = credentials.authPath
-          ? ` or place a Codex auth.json at ${credentials.authPath}`
-          : ''
+        if (isChatgptCodex) {
+          const authHint = credentials.authPath
+            ? ` or place a Codex auth.json at ${credentials.authPath}`
+            : ''
+          throw new Error(
+            `Codex auth is required for ${request.requestedModel}. Set CODEX_API_KEY${authHint}.`,
+          )
+        }
         throw new Error(
-          `Codex auth is required for ${request.requestedModel}. Set CODEX_API_KEY${authHint}.`,
+          `API key is required for responses transport model ${request.requestedModel}.`,
         )
       }
-      if (!credentials.accountId) {
+      if (isChatgptCodex && !credentials.accountId) {
         throw new Error(
           'Codex auth is missing chatgpt_account_id. Re-login with the Codex CLI or set CHATGPT_ACCOUNT_ID/CODEX_ACCOUNT_ID.',
         )
       }
-
       return performCodexRequest({
         request,
         credentials,
         params,
         defaultHeaders: {
           ...this.defaultHeaders,
+          ...(request.extraHeaders ?? {}),
           ...(options?.headers ?? {}),
         },
         signal: options?.signal,
@@ -593,6 +629,7 @@ class OpenAIShimMessages {
         content?: unknown
       }>,
       params.system,
+      request.resolvedModel,
     )
 
     const body: Record<string, unknown> = {
@@ -638,10 +675,11 @@ class OpenAIShimMessages {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...this.defaultHeaders,
+      ...(request.extraHeaders ?? {}),
       ...(options?.headers ?? {}),
     }
 
-    const apiKey = process.env.OPENAI_API_KEY ?? ''
+    const apiKey = request.apiKey ?? process.env.OPENAI_API_KEY ?? ''
     if (apiKey) {
       headers.Authorization = `Bearer ${apiKey}`
     }

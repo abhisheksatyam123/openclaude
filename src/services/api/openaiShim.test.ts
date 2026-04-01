@@ -133,3 +133,82 @@ test('preserves usage from final OpenAI stream chunk with empty choices', async 
   expect(usageEvent?.usage?.input_tokens).toBe(123)
   expect(usageEvent?.usage?.output_tokens).toBe(45)
 })
+
+test('injects dummy Gemini 3 thought signature on multi-turn tool call history', async () => {
+  globalThis.fetch = (async (_input, init) => {
+    const url = typeof _input === 'string' ? _input : _input.url
+    expect(url).toBe('http://example.test/v1/chat/completions')
+
+    const body = JSON.parse(String(init?.body))
+    const assistantWithToolCall = body.messages.find(
+      (m: any) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0,
+    )
+    expect(assistantWithToolCall).toBeDefined()
+    expect(assistantWithToolCall.tool_calls[0].extra_content).toEqual({
+      google: {
+        thought_signature: 'skip_thought_signature_validator',
+      },
+    })
+
+    return new Response(
+      JSON.stringify({
+        id: 'chatcmpl-gemini',
+        model: 'vertexai::gemini-3.1-pro-preview',
+        choices: [
+          {
+            message: { role: 'assistant', content: 'done' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 2 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  }) as FetchType
+
+  const client = createOpenAIShimClient({}) as {
+    messages: {
+      create: (
+        params: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<{
+        content: Array<{ type: string; text?: string }>
+      }>
+    }
+  }
+
+  const result = await client.messages.create({
+    model: 'qpilot/vertexai::gemini-3.1-pro-preview',
+    max_tokens: 64,
+    stream: false,
+    messages: [
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Find TODOs' }],
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'default_api:Grep',
+            name: 'Grep',
+            input: { pattern: 'TODO', path: '.' },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'default_api:Grep',
+            content: 'Found 1 TODO',
+          },
+        ],
+      },
+    ],
+  })
+
+  expect(result.content[0]?.text).toBe('done')
+})
