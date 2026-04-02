@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle';
 import { appendFileSync } from 'fs';
 import React from 'react';
+import { logForDebugging } from './utils/debug.js';
 import { logEvent } from 'src/services/analytics/index.js';
 import { gracefulShutdown, gracefulShutdownSync } from 'src/utils/gracefulShutdown.js';
 import { type ChannelEntry, getAllowedChannels, setAllowedChannels, setHasDevChannels, setSessionTrustAccepted, setStatsStore } from './bootstrap/state.js';
@@ -102,19 +103,37 @@ export async function renderAndRun(root: Root, element: React.ReactNode): Promis
   await gracefulShutdown(0);
 }
 export async function showSetupScreens(root: Root, permissionMode: PermissionMode, allowDangerouslySkipPermissions: boolean, commands?: Command[], claudeInChrome?: boolean, devChannels?: ChannelEntry[]): Promise<boolean> {
+  logForDebugging('[STARTUP] showSetupScreens(): start')
   if ("production" === 'test' || isEnvTruthy(false) || process.env.IS_DEMO // Skip onboarding in demo mode
   ) {
     return false;
   }
 
   const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI);
-  const config = getGlobalConfig();
+  let config = getGlobalConfig();
   let onboardingShown = false;
+
+  // Auto-complete onboarding if config is missing theme or completion flag.
+  // This avoids blocking on a dialog that requires keyboard input when stdin
+  // is not a TTY (e.g., piped or scripted sessions).
+  if (!isOpenAIProvider && (!config.theme || !config.hasCompletedOnboarding)) {
+    if (!process.stdin.isTTY) {
+      logForDebugging('[STARTUP] showSetupScreens(): non-TTY stdin, auto-completing onboarding to unblock startup')
+      saveGlobalConfig(current => ({
+        ...current,
+        theme: current.theme ?? 'dark',
+        hasCompletedOnboarding: true,
+        lastOnboardingVersion: current.lastOnboardingVersion ?? '0.0.0',
+      }))
+      config = getGlobalConfig()
+    }
+  }
 
   // Skip onboarding dialog for OpenAI provider (no Anthropic account needed)
   if (!isOpenAIProvider && (!config.theme || !config.hasCompletedOnboarding) // always show onboarding at least once
   ) {
     onboardingShown = true;
+    logForDebugging('[STARTUP] showSetupScreens(): showing onboarding')
     const {
       Onboarding
     } = await import('./components/Onboarding.js');
@@ -124,6 +143,7 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     }} />, {
       onChangeAppState
     });
+    logForDebugging('[STARTUP] showSetupScreens(): onboarding completed')
   }
 
   // Always show the trust dialog in interactive sessions, regardless of permission mode.
@@ -136,10 +156,12 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     // Skip trust dialog UI for OpenAI provider (no Anthropic auth), but still
     // run trust state initialization below so the REPL mounts correctly.
     if (!isOpenAIProvider && !checkHasTrustDialogAccepted()) {
+      logForDebugging('[STARTUP] showSetupScreens(): showing trust dialog')
       const {
         TrustDialog
       } = await import('./components/TrustDialog/TrustDialog.js');
       await showSetupDialog(root, done => <TrustDialog commands={commands} onDone={done} />);
+      logForDebugging('[STARTUP] showSetupScreens(): trust dialog completed')
     }
 
     // Signal that trust has been verified for this session.
@@ -164,16 +186,20 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
         errors: allErrors
       } = getSettingsWithAllErrors();
       if (allErrors.length === 0) {
+        logForDebugging('[STARTUP] showSetupScreens(): checking MCP approvals')
         await handleMcpjsonServerApprovals(root);
+        logForDebugging('[STARTUP] showSetupScreens(): MCP approvals completed')
       }
 
       // Check for claude.md includes that need approval
       if (await shouldShowClaudeMdExternalIncludesWarning()) {
+        logForDebugging('[STARTUP] showSetupScreens(): showing CLAUDE.md includes warning')
         const externalIncludes = getExternalClaudeMdIncludes(await getMemoryFiles(true));
         const {
           ClaudeMdExternalIncludesDialog
         } = await import('./components/ClaudeMdExternalIncludesDialog.js');
         await showSetupDialog(root, done => <ClaudeMdExternalIncludesDialog onDone={done} isStandaloneDialog externalIncludes={externalIncludes} />);
+        logForDebugging('[STARTUP] showSetupScreens(): CLAUDE.md includes warning completed')
       }
     }
   }

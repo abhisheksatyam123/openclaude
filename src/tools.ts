@@ -81,6 +81,7 @@ import { TaskListTool } from './tools/TaskListTool/TaskListTool.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { isToolSearchEnabledOptimistic } from './utils/toolSearch.js'
 import { isTodoV2Enabled } from './utils/tasks.js'
+import { logForDebugging } from './utils/debug.js'
 // Dead code elimination: conditional import for CLAUDE_CODE_VERIFY_PLAN
 /* eslint-disable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
 const VerifyPlanExecutionTool =
@@ -186,6 +187,8 @@ export function getToolsForDefaultPreset(): string[] {
  * NOTE: This MUST stay in sync with https://console.statsig.com/4aF3Ewatb6xPVpCwxb5nA3/dynamic_configs/claude_code_global_system_caching, in order to cache the system prompt across users.
  */
 export function getAllBaseTools(): Tools {
+  const powerShellTool = getPowerShellTool()
+
   return [
     AgentTool,
     TaskOutputTool,
@@ -207,7 +210,7 @@ export function getAllBaseTools(): Tools {
     SkillTool,
     EnterPlanModeTool,
     ConfigTool,
-    TungstenTool,
+    ...(TungstenTool ? [TungstenTool] : []),
     ...(SuggestBackgroundPRTool ? [SuggestBackgroundPRTool] : []),
     ...(WebBrowserTool ? [WebBrowserTool] : []),
     ...(isTodoV2Enabled()
@@ -234,7 +237,7 @@ export function getAllBaseTools(): Tools {
     ...(SendUserFileTool ? [SendUserFileTool] : []),
     ...(PushNotificationTool ? [PushNotificationTool] : []),
     ...(SubscribePRTool ? [SubscribePRTool] : []),
-    ...(getPowerShellTool() ? [getPowerShellTool()] : []),
+    ...(powerShellTool ? [powerShellTool] : []),
     ...(SnipTool ? [SnipTool] : []),
     ...(process.env.NODE_ENV === 'test' ? [TestingPermissionTool] : []),
     ListMcpResourcesTool,
@@ -264,8 +267,10 @@ export function filterToolsByDenyRules<
 }
 
 export const getTools = (permissionContext: ToolPermissionContext): Tools => {
+  logForDebugging('[STARTUP] getTools(): enter')
   // Simple mode: only Bash, Read, and Edit tools
   if (isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)) {
+    logForDebugging('[STARTUP] getTools(): simple mode path')
     // --bare + REPL mode: REPL wraps Bash/Read/Edit/etc inside the VM, so
     // return REPL instead of the raw primitives. Matches the non-bare path
     // below which also hides REPL_ONLY_TOOLS when REPL is enabled.
@@ -299,10 +304,13 @@ export const getTools = (permissionContext: ToolPermissionContext): Tools => {
     SYNTHETIC_OUTPUT_TOOL_NAME,
   ])
 
+  logForDebugging('[STARTUP] getTools(): building base tool array')
   const tools = getAllBaseTools().filter(tool => !specialTools.has(tool.name))
+  logForDebugging(`[STARTUP] getTools(): base tools count=${tools.length}`)
 
   // Filter out tools that are denied by the deny rules
   let allowedTools = filterToolsByDenyRules(tools, permissionContext)
+  logForDebugging(`[STARTUP] getTools(): after deny-rule filter count=${allowedTools.length}`)
 
   // When REPL mode is enabled, hide primitive tools from direct use.
   // They're still accessible inside REPL via the VM context.
@@ -317,8 +325,16 @@ export const getTools = (permissionContext: ToolPermissionContext): Tools => {
     }
   }
 
-  const isEnabled = allowedTools.map(_ => _.isEnabled())
-  return allowedTools.filter((_, i) => isEnabled[i])
+  logForDebugging('[STARTUP] getTools(): evaluating isEnabled on filtered tools')
+  const isEnabled = allowedTools.map(tool => {
+    logForDebugging(`[STARTUP] getTools(): isEnabled start ${tool.name}`)
+    const enabled = tool.isEnabled()
+    logForDebugging(`[STARTUP] getTools(): isEnabled done ${tool.name} => ${enabled}`)
+    return enabled
+  })
+  const finalTools = allowedTools.filter((_, i) => isEnabled[i])
+  logForDebugging(`[STARTUP] getTools(): final tools count=${finalTools.length}`)
+  return finalTools
 }
 
 /**

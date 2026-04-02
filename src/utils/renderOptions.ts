@@ -52,8 +52,7 @@ function getStdinOverride(): ReadStream | undefined {
     ttyStream.isTTY = true
     cachedStdinOverride = ttyStream
     return cachedStdinOverride
-  } catch (err) {
-    logError(err as Error)
+  } catch {
     cachedStdinOverride = undefined
     return undefined
   }

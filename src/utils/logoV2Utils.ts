@@ -245,7 +245,7 @@ export function getLogoDisplayData(): {
   billingType: string
   agentName: string | undefined
 } {
-  const version = process.env.DEMO_VERSION ?? MACRO.DISPLAY_VERSION ?? MACRO.VERSION
+  const version = process.env.DEMO_VERSION ?? (() => { try { return MACRO.DISPLAY_VERSION ?? MACRO.VERSION } catch { return undefined } })() ?? '0.0.0'
   const serverUrl = getDirectConnectServerUrl()
   const displayPath = process.env.DEMO_VERSION
     ? '/code/claude'
@@ -311,8 +311,8 @@ export function formatModelAndBilling(
  */
 export function getRecentReleaseNotesSync(maxItems: number): string[] {
   // For ants, use bundled changelog
-  if (process.env.USER_TYPE === 'ant') {
-    const changelog = MACRO.VERSION_CHANGELOG
+  if ("external" === 'ant' && process.env.USER_TYPE === 'ant') {
+    const changelog = (() => { try { return MACRO.VERSION_CHANGELOG } catch { return undefined } })()
     if (changelog) {
       const commits = changelog.trim().split('\n').filter(Boolean)
       return commits.slice(0, maxItems)

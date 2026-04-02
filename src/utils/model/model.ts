@@ -29,6 +29,7 @@ import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
 import { capitalize } from '../stringUtils.js'
 import { getOpenCodeProviderSelection } from '../opencodeConfig.js'
+import { resolveAntModel, getAntModelOverrideConfig } from './antModels.js'
 
 export type ModelShortName = string
 export type ModelName = string

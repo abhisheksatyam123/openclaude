@@ -10,7 +10,26 @@ import { logError } from './log.js'
 import { isEssentialTrafficOnly } from './privacyLevel.js'
 import { gt } from './semver.js'
 
-const MAX_RELEASE_NOTES_SHOWN = 5
+/**
+ * Safe accessor for MACRO build-time constants.
+ * Returns undefined when MACRO is not defined (external/dev builds).
+ */
+function getMacroVersion(): string | undefined {
+  try {
+    return MACRO.VERSION
+  } catch {
+    return undefined
+  }
+}
+
+function getMacroVersionChangelog(): string | undefined {
+  try {
+    return MACRO.VERSION_CHANGELOG
+  } catch {
+    return undefined
+  }
+}
+
 
 /**
  * We fetch the changelog from GitHub instead of bundling it with the build.
@@ -286,11 +305,11 @@ export function getAllReleaseNotes(
  */
 export async function checkForReleaseNotes(
   lastSeenVersion: string | null | undefined,
-  currentVersion: string = MACRO.VERSION,
+  currentVersion: string = getMacroVersion() ?? '0.0.0',
 ): Promise<{ hasReleaseNotes: boolean; releaseNotes: string[] }> {
   // For Ant builds, use VERSION_CHANGELOG bundled at build time
   if (process.env.USER_TYPE === 'ant') {
-    const changelog = MACRO.VERSION_CHANGELOG
+    const changelog = getMacroVersionChangelog()
     if (changelog) {
       const commits = changelog.trim().split('\n').filter(Boolean)
       return {
@@ -334,11 +353,11 @@ export async function checkForReleaseNotes(
  */
 export function checkForReleaseNotesSync(
   lastSeenVersion: string | null | undefined,
-  currentVersion: string = MACRO.VERSION,
+  currentVersion: string = getMacroVersion() ?? '0.0.0',
 ): { hasReleaseNotes: boolean; releaseNotes: string[] } {
   // For Ant builds, use VERSION_CHANGELOG bundled at build time
   if (process.env.USER_TYPE === 'ant') {
-    const changelog = MACRO.VERSION_CHANGELOG
+    const changelog = getMacroVersionChangelog()
     if (changelog) {
       const commits = changelog.trim().split('\n').filter(Boolean)
       return {

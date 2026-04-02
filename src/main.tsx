@@ -1737,6 +1737,7 @@ async function run(): Promise<CommanderCommand> {
     // This await replaces blocking existsSync/statSync calls that were already in
     // the startup path. Wall-clock time is unchanged; we just yield to the event
     // loop during the fs I/O instead of blocking it. See #19661.
+    logForDebugging('[STARTUP] Initializing tool permission context...');
     const initResult = await initializeToolPermissionContext({
       allowedToolsCli: allowedTools,
       disallowedToolsCli: disallowedTools,
@@ -1745,6 +1746,7 @@ async function run(): Promise<CommanderCommand> {
       allowDangerouslySkipPermissions,
       addDirs: addDir
     });
+    logForDebugging('[STARTUP] Tool permission context initialized');
     let toolPermissionContext = initResult.toolPermissionContext;
     const {
       warnings,
@@ -1851,22 +1853,30 @@ async function run(): Promise<CommanderCommand> {
       process.exit(1);
     }
     const effectivePrompt = prompt || '';
+    logForDebugging('[STARTUP] Reading input prompt...');
     let inputPrompt = await getInputPrompt(effectivePrompt, (inputFormat ?? 'text') as 'text' | 'stream-json');
+    logForDebugging('[STARTUP] Input prompt ready');
     profileCheckpoint('action_after_input_prompt');
 
     // Activate proactive mode BEFORE getTools() so SleepTool.isEnabled()
     // (which returns isProactiveActive()) passes and Sleep is included.
     // The later REPL-path maybeActivateProactive() calls are idempotent.
+    logForDebugging('[STARTUP] Activating proactive mode (if enabled)...');
     maybeActivateProactive(options);
+    logForDebugging('[STARTUP] Proactive mode activation step done');
+    logForDebugging('[STARTUP] Building tool list...');
     let tools = getTools(toolPermissionContext);
+    logForDebugging(`[STARTUP] Tool list built (${tools.length} tools)`);
 
     // Apply coordinator mode tool filtering for headless path
     // (mirrors useMergedTools.ts filtering for REPL/interactive path)
     if (feature('COORDINATOR_MODE') && isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) {
+      logForDebugging('[STARTUP] Applying coordinator tool filter...');
       const {
         applyCoordinatorToolFilter
       } = await import('./utils/toolPool.js');
       tools = applyCoordinatorToolFilter(tools);
+      logForDebugging('[STARTUP] Coordinator tool filter applied');
     }
     profileCheckpoint('action_tools_loaded');
     let jsonSchema: ToolInputJSONSchema | undefined;
@@ -1894,12 +1904,14 @@ async function run(): Promise<CommanderCommand> {
     }
 
     // IMPORTANT: setup() must be called before any other code that depends on the cwd or worktree setup
+    logForDebugging('[STARTUP] Reached pre-setup boundary');
     profileCheckpoint('action_before_setup');
     logForDebugging('[STARTUP] Running setup()...');
     const setupStart = Date.now();
     const {
       setup
     } = await import('./setup.js');
+    logForDebugging('[STARTUP] setup() module imported');
     const messagingSocketPath = feature('UDS_INBOX') ? (options as {
       messagingSocketPath?: string;
     }).messagingSocketPath : undefined;
@@ -1914,8 +1926,10 @@ async function run(): Promise<CommanderCommand> {
     // reads synchronously. Previously ran inside setup() after ~20ms of
     // await points, so the parallel getCommands() memoized an empty list.
     if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'local-agent') {
+      logForDebugging('[STARTUP] Initializing bundled plugins and skills...');
       initBuiltinPlugins();
       initBundledSkills();
+      logForDebugging('[STARTUP] Bundled plugins and skills initialized');
     }
     const setupPromise = setup(preSetupCwd, permissionMode, allowDangerouslySkipPermissions, worktreeEnabled, worktreeName, tmuxEnabled, sessionId ? validateUuid(sessionId) : undefined, worktreePRNumber, messagingSocketPath);
     const commandsPromise = worktreeEnabled ? null : getCommands(preSetupCwd);
@@ -2019,9 +2033,11 @@ async function run(): Promise<CommanderCommand> {
     const commandsStart = Date.now();
     // Join the promises kicked before setup() (or start fresh if
     // worktreeEnabled gated the early kick). Both memoized by cwd.
+    logForDebugging('[STARTUP] Awaiting commands and agent definitions...');
     const [commands, agentDefinitionsResult] = await Promise.all([commandsPromise ?? getCommands(currentCwd), agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd)]);
     logForDebugging(`[STARTUP] Commands and agents loaded in ${Date.now() - commandsStart}ms`);
     profileCheckpoint('action_commands_loaded');
+    logForDebugging('[STARTUP] Post-commands: merging agent definitions');
 
     // Parse CLI agents if provided via --agents flag
     let cliAgents: typeof agentDefinitionsResult.activeAgents = [];
@@ -2037,14 +2053,18 @@ async function run(): Promise<CommanderCommand> {
     }
 
     // Merge CLI agents with existing ones
+    logForDebugging(`[STARTUP] allAgents: merging ${agentDefinitionsResult.allAgents.length} + ${cliAgents.length} agents`);
     const allAgents = [...agentDefinitionsResult.allAgents, ...cliAgents];
+    logForDebugging('[STARTUP] allAgents: calling getActiveAgentsFromList');
     const agentDefinitions = {
       ...agentDefinitionsResult,
       allAgents,
       activeAgents: getActiveAgentsFromList(allAgents)
     };
+    logForDebugging(`[STARTUP] agentDefinitions done: activeAgents=${agentDefinitions.activeAgents.length}`);
 
     // Look up main thread agent from CLI flag or settings
+    logForDebugging('[STARTUP] looking up main thread agent setting');
     const agentSetting = agentCli ?? getInitialSettings().agent;
     let mainThreadAgentDefinition: (typeof agentDefinitions.activeAgents)[number] | undefined;
     if (agentSetting) {
@@ -2102,14 +2122,22 @@ async function run(): Promise<CommanderCommand> {
       effectiveModel = parseUserSpecifiedModel(mainThreadAgentDefinition.model);
     }
     setMainLoopModelOverride(effectiveModel);
+    logForDebugging('[STARTUP] setMainLoopModelOverride done, calling getUserSpecifiedModelSetting');
 
     // Compute resolved model for hooks (use user-specified model at launch)
     setInitialMainLoopModel(getUserSpecifiedModelSetting() || null);
+    logForDebugging('[STARTUP] setInitialMainLoopModel done');
     const initialMainLoopModel = getInitialMainLoopModel();
-    const resolvedInitialModel = parseUserSpecifiedModel(initialMainLoopModel ?? getDefaultMainLoopModel());
+    logForDebugging(`[STARTUP] initialMainLoopModel=${initialMainLoopModel}`);
+    logForDebugging('[STARTUP] about to call getDefaultMainLoopModel');
+    const defaultModel = getDefaultMainLoopModel();
+    logForDebugging(`[STARTUP] defaultModel=${defaultModel}`);
+    logForDebugging(`[STARTUP] defaultModel=${defaultModel}`);
+    const resolvedInitialModel = parseUserSpecifiedModel(initialMainLoopModel ?? defaultModel);
+    logForDebugging(`[STARTUP] resolvedInitialModel=${resolvedInitialModel}`);
     let advisorModel: string | undefined;
-    if (isAdvisorEnabled()) {
-      const advisorOption = canUserConfigureAdvisor() ? (options as {
+    logForDebugging('[STARTUP] checking isAdvisorEnabled');
+    if (isAdvisorEnabled()) {      const advisorOption = canUserConfigureAdvisor() ? (options as {
         advisor?: string;
       }).advisor : undefined;
       if (advisorOption) {
@@ -2200,7 +2228,7 @@ async function run(): Promise<CommanderCommand> {
       const assistantAddendum = assistantModule.getAssistantSystemPromptAddendum();
       appendSystemPrompt = appendSystemPrompt ? `${appendSystemPrompt}\n\n${assistantAddendum}` : assistantAddendum;
     }
-
+    logForDebugging('[STARTUP] system prompt assembly done, entering Ink root creation');
     // Ink root is only needed for interactive sessions — patchConsole in the
     // Ink constructor would swallow console output in headless mode.
     let root!: Root;
@@ -2209,6 +2237,7 @@ async function run(): Promise<CommanderCommand> {
 
     // Show setup screens after commands are loaded
     if (!isNonInteractiveSession) {
+      logForDebugging('[STARTUP] Calling getRenderContext()');
       const ctx = getRenderContext(false);
       getFpsMetrics = ctx.getFpsMetrics;
       stats = ctx.stats;
@@ -2219,7 +2248,9 @@ async function run(): Promise<CommanderCommand> {
       const {
         createRoot
       } = await import('./ink.js');
+      logForDebugging('[STARTUP] Creating Ink root...');
       root = await createRoot(ctx.renderOptions);
+      logForDebugging('[STARTUP] Ink root created');
 
       // Log startup time now, before any blocking dialog renders. Logging
       // from REPL's first render (the old location) included however long
@@ -2230,7 +2261,9 @@ async function run(): Promise<CommanderCommand> {
         durationMs: Math.round(process.uptime() * 1000)
       });
       const setupScreensStart = Date.now();
+      logForDebugging('[STARTUP] Entering showSetupScreens()');
       const onboardingShown = await showSetupScreens(root, permissionMode, allowDangerouslySkipPermissions, commands, enableClaudeInChrome, devChannels);
+      logForDebugging(`[STARTUP] showSetupScreens() completed in ${Date.now() - setupScreensStart}ms`);
 
       // Now that trust is established and GrowthBook has auth headers,
       // resolve the --remote-control / --rc entitlement gate.
