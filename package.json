@@ -13,6 +13,9 @@
   ],
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "build:elf": "bun run build && bun run scripts/build-elf.ts",
+    "build:elf:linux-x64": "bun run build:elf -- --targets bun-linux-x64",
+    "build:elf:linux-all": "bun run build:elf -- --targets bun-linux-x64,bun-linux-arm64",
     "dev": "bun run build && node dist/cli.mjs",
     "dev:profile": "bun run scripts/provider-launch.ts",
     "dev:profile:fast": "bun run scripts/provider-launch.ts auto --fast --bare",

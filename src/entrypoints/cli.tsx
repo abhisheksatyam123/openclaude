@@ -4,6 +4,9 @@ import {
   resolveProviderRequest,
 } from '../services/api/providerConfig.js'
 import {
+  getOpenCodeCoordinatorEnabled,
+  getOpenCodeEnvVars,
+  getOpenCodePermissionSelection,
   getOpenCodeProviderSelection,
   hasOpenCodeProviderConfig,
 } from '../utils/opencodeConfig.js'
@@ -106,6 +109,72 @@ function validateProviderEnvOrExit(): void {
   }
 }
 
+function hasAnyPermissionFlag(args: string[]): boolean {
+  return args.some(
+    arg =>
+      arg === '--permission-mode' ||
+      arg.startsWith('--permission-mode=') ||
+      arg === '--allow-dangerously-skip-permissions' ||
+      arg === '--dangerously-skip-permissions',
+  )
+}
+
+function hasToolListFlag(args: string[], flag: string): boolean {
+  return args.some(arg => arg === flag || arg.startsWith(`${flag}=`))
+}
+
+function applyOpenCodeEnvVars(): void {
+  const envVars = getOpenCodeEnvVars(process.env)
+  for (const [key, value] of Object.entries(envVars)) {
+    // Env vars already set in the process environment take priority.
+    // Config values only apply when the var is not already present.
+    process.env[key] ??= value
+  }
+}
+
+function applyOpenCodeCoordinatorMode(): void {
+  // Skip if already explicitly set by the environment (env var wins)
+  if (process.env.CLAUDE_CODE_COORDINATOR_MODE !== undefined) return
+  if (getOpenCodeCoordinatorEnabled(process.env)) {
+    process.env.CLAUDE_CODE_COORDINATOR_MODE = '1'
+  }
+}
+
+function applyOpenCodePermissionArgs(args: string[]): void {
+  const selection = getOpenCodePermissionSelection(process.env)
+  if (!selection) return
+
+  if (!hasAnyPermissionFlag(args)) {
+    if (selection.allowDangerouslySkipPermissions) {
+      // --dangerously-skip-permissions activates bypass mode immediately.
+      // --allow-dangerously-skip-permissions only unlocks it as a UI option
+      // without activating it — so we push the activating flag here.
+      args.push('--dangerously-skip-permissions')
+    }
+    if (selection.permissionMode) {
+      args.push('--permission-mode', selection.permissionMode)
+    }
+  }
+
+  if (
+    selection.allowedTools &&
+    selection.allowedTools.length > 0 &&
+    !hasToolListFlag(args, '--allowed-tools') &&
+    !hasToolListFlag(args, '--allowedTools')
+  ) {
+    args.push('--allowed-tools', ...selection.allowedTools)
+  }
+
+  if (
+    selection.disallowedTools &&
+    selection.disallowedTools.length > 0 &&
+    !hasToolListFlag(args, '--disallowed-tools') &&
+    !hasToolListFlag(args, '--disallowedTools')
+  ) {
+    args.push('--disallowed-tools', ...selection.disallowedTools)
+  }
+}
+
 /**
  * Bootstrap entrypoint - checks for special flags before loading the full CLI.
  * All imports are dynamic to minimize module evaluation for fast paths.
@@ -121,6 +190,10 @@ async function main(): Promise<void> {
     console.log(`${MACRO.DISPLAY_VERSION ?? MACRO.VERSION} (Open Claude)`);
     return;
   }
+
+  applyOpenCodeEnvVars()
+  applyOpenCodeCoordinatorMode()
+  applyOpenCodePermissionArgs(args)
 
   validateProviderEnvOrExit()
 

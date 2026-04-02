@@ -411,11 +411,11 @@ export function shouldUseSessionMemoryCompaction(): boolean {
 
   const sessionMemoryFlag = getFeatureValue_CACHED_MAY_BE_STALE(
     'tengu_session_memory',
-    false,
+    true,
   )
   const smCompactFlag = getFeatureValue_CACHED_MAY_BE_STALE(
     'tengu_sm_compact',
-    false,
+    true,
   )
   const shouldUse = sessionMemoryFlag && smCompactFlag
 

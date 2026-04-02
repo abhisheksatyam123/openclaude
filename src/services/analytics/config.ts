@@ -15,6 +15,7 @@ import { isTelemetryDisabled } from '../../utils/privacyLevel.js'
  * - Test environment (NODE_ENV === 'test')
  * - Third-party cloud providers (Bedrock/Vertex)
  * - Privacy level is no-telemetry or essential-traffic
+ * - User opt-out via CLAUDE_CODE_DISABLE_TELEMETRY, DISABLE_TELEMETRY, or DO_NOT_TRACK env vars
  */
 export function isAnalyticsDisabled(): boolean {
   return (
@@ -22,6 +23,9 @@ export function isAnalyticsDisabled(): boolean {
     isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_FOUNDRY) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TELEMETRY) ||
+    isEnvTruthy(process.env.DISABLE_TELEMETRY) ||
+    isEnvTruthy(process.env.DO_NOT_TRACK) ||
     isTelemetryDisabled()
   )
 }

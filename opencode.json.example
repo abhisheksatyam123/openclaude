@@ -1,0 +1,86 @@
+{
+  // OpenClaude configuration file
+  // Copy this file to ~/.config/opencode/opencode.json (or set OPENCODE_CONFIG_PATH)
+  // Comments and trailing commas are allowed.
+
+  // ── Model ──────────────────────────────────────────────────────────────────
+  // Default model to use. Can be overridden with --model on the command line.
+  "model": "claude-opus-4-5",
+
+  // ── Coordinator (multi-agent) mode ─────────────────────────────────────────
+  // Enable multi-agent coordinator mode. The coordinator spawns async worker
+  // agents that run tasks in parallel and report back via task notifications.
+  // Equivalent to setting CLAUDE_CODE_COORDINATOR_MODE=1 in your environment.
+  "coordinator": {
+    "enabled": true
+  },
+
+  // ── Permissions ────────────────────────────────────────────────────────────
+  "permissions": {
+    // Permission mode. Options:
+    //   "default"             - ask for each tool use (safest)
+    //   "acceptEdits"         - auto-accept file edits, ask for shell commands
+    //   "bypassPermissions"   - skip all permission prompts (use with care)
+    "permissionMode": "acceptEdits",
+
+    // Set to true to skip all permission prompts entirely.
+    // Equivalent to --allow-dangerously-skip-permissions on the CLI.
+    "allowDangerouslySkipPermissions": false,
+
+    // Shorthand for bypassPermissions mode + dangerously skip permissions.
+    "allowAll": false,
+
+    // Restrict which tools Claude is allowed to use.
+    // Accepts an array of tool names, or a comma/space-separated string.
+    // Example: ["Bash", "Read", "Write"]
+    "allowedTools": [],
+
+    // Tools Claude is never allowed to use.
+    // Example: ["Bash"]
+    "disallowedTools": []
+  },
+
+  // ── Providers ──────────────────────────────────────────────────────────────
+  // Configure API providers. The key is the provider identifier used with
+  // CLAUDE_CODE_USE_OPENAI / OPENAI_BASE_URL, or via --provider on the CLI.
+  "provider": {
+    // Example: local Ollama instance
+    "ollama": {
+      "name": "Ollama (local)",
+      "api": "openai",
+      "options": {
+        "baseURL": "http://localhost:11434/v1",
+        "transport": "chat_completions"
+      },
+      "models": {
+        "llama3": { "name": "llama3" },
+        "mistral": { "name": "mistral" }
+      }
+    },
+
+    // Example: OpenAI
+    "openai": {
+      "name": "OpenAI",
+      "api": "openai",
+      "env": ["OPENAI_API_KEY"],
+      "options": {
+        "baseURL": "https://api.openai.com/v1",
+        "transport": "chat_completions"
+      }
+    },
+
+    // Example: Azure OpenAI
+    "azure": {
+      "name": "Azure OpenAI",
+      "api": "openai",
+      "env": ["AZURE_OPENAI_API_KEY"],
+      "options": {
+        "baseURL": "https://<your-resource>.openai.azure.com/openai/deployments/<deployment>",
+        "transport": "chat_completions",
+        "headers": {
+          "api-version": "2024-02-01"
+        }
+      }
+    }
+  }
+}

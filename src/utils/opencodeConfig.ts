@@ -25,12 +25,46 @@ type OpenCodeProviderEntry = {
 type OpenCodeConfig = {
   model?: string
   provider?: Record<string, OpenCodeProviderEntry>
+  permissions?: {
+    mode?: string
+    permissionMode?: string
+    allowAll?: boolean
+    allowDangerouslySkipPermissions?: boolean
+    allowedTools?: string[] | string
+    disallowedTools?: string[] | string
+  }
+  coordinator?: {
+    /**
+     * Set to true to enable multi-agent coordinator mode at startup.
+     * Equivalent to setting CLAUDE_CODE_COORDINATOR_MODE=1 in the environment.
+     *
+     * Example opencode.json:
+     *   { "coordinator": { "enabled": true } }
+     */
+    enabled?: boolean
+  }
+  /**
+   * Environment variables to inject at startup (before all other apply* calls).
+   * Variables already set in the process environment take priority — config values
+   * only apply when the env var is not already set.
+   *
+   * Example opencode.json:
+   *   { "env": { "CLAUDE_CODE_EFFORT_LEVEL": "high" } }
+   */
+  env?: Record<string, string>
 }
 
 export type OpenCodeModelOption = {
   value: string
   label: string
   description: string
+}
+
+export type OpenCodePermissionSelection = {
+  permissionMode?: string
+  allowDangerouslySkipPermissions?: boolean
+  allowedTools?: string[]
+  disallowedTools?: string[]
 }
 
 type OpenCodeProviderSelection = {
@@ -69,6 +103,23 @@ function parseLenientJson(text: string): unknown {
     .replace(/(^|\s)\/\/.*$/gm, '$1')
   const withoutTrailingCommas = withoutComments.replace(/,\s*([}\]])/g, '$1')
   return JSON.parse(withoutTrailingCommas)
+}
+
+function parseToolList(value: unknown): string[] | undefined {
+  if (Array.isArray(value)) {
+    const values = value
+      .filter((item): item is string => isNonEmptyString(item))
+      .map(item => item.trim())
+    return values.length > 0 ? values : undefined
+  }
+  if (isNonEmptyString(value)) {
+    const values = value
+      .split(/[\s,]+/)
+      .map(item => item.trim())
+      .filter(item => item.length > 0)
+    return values.length > 0 ? values : undefined
+  }
+  return undefined
 }
 
 function getCandidateConfigPaths(
@@ -264,4 +315,85 @@ export function getOpenCodeModelOptions(
   }
 
   return options
+}
+
+export function getOpenCodePermissionSelection(
+  env: NodeJS.ProcessEnv = process.env,
+): OpenCodePermissionSelection | null {
+  const config = getOpenCodeConfig(env)
+  const permissions = config?.permissions
+  if (!permissions || typeof permissions !== 'object') {
+    return null
+  }
+
+  const rawMode =
+    (isNonEmptyString(permissions.permissionMode)
+      ? permissions.permissionMode
+      : undefined) ??
+    (isNonEmptyString(permissions.mode) ? permissions.mode : undefined)
+  const allowAll = permissions.allowAll === true
+  const allowDangerouslySkipPermissions =
+    permissions.allowDangerouslySkipPermissions === true
+
+  const permissionMode = allowAll
+    ? 'bypassPermissions'
+    : rawMode?.trim() || undefined
+
+  const allowedTools = parseToolList(permissions.allowedTools)
+  const disallowedTools = parseToolList(permissions.disallowedTools)
+
+  if (
+    !permissionMode &&
+    !allowAll &&
+    !allowDangerouslySkipPermissions &&
+    !allowedTools &&
+    !disallowedTools
+  ) {
+    return null
+  }
+
+  return {
+    permissionMode,
+    allowDangerouslySkipPermissions:
+      allowAll ||
+      allowDangerouslySkipPermissions ||
+      permissionMode === 'bypassPermissions',
+    allowedTools,
+    disallowedTools,
+  }
+}
+
+/**
+ * Returns true if coordinator mode should be enabled based on the opencode.json
+ * config file (`coordinator.enabled: true`).
+ *
+ * This is checked at startup in cli.tsx and sets CLAUDE_CODE_COORDINATOR_MODE=1
+ * in the process environment so all downstream code picks it up via the existing
+ * isCoordinatorMode() env-var check — no changes needed anywhere else.
+ */
+export function getOpenCodeCoordinatorEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const config = getOpenCodeConfig(env)
+  return config?.coordinator?.enabled === true
+}
+
+/**
+ * Returns the env vars defined in opencode.json under the `env` key, or an
+ * empty object if none are configured.
+ *
+ * Callers (cli.tsx: applyOpenCodeEnvVars) are responsible for the "only-if-not-already-set"
+ * guard — this function just reads and returns the raw Record.
+ */
+export function getOpenCodeEnvVars(
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const config = getOpenCodeConfig(env)
+  const envVars = config?.env
+  if (!envVars || typeof envVars !== 'object') return {}
+  return Object.fromEntries(
+    Object.entries(envVars).filter(
+      ([key, value]) => isNonEmptyString(key) && isNonEmptyString(value),
+    ),
+  )
 }

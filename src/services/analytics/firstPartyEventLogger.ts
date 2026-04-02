@@ -132,14 +132,15 @@ export async function shutdown1PEventLogging(): Promise<void> {
  * Respects the same opt-outs as other analytics sinks:
  * - Test environment
  * - Third-party cloud providers (Bedrock/Vertex)
- * - Global telemetry opt-outs
+ * - Global telemetry opt-outs (including CLAUDE_CODE_DISABLE_TELEMETRY,
+ *   DISABLE_TELEMETRY, DO_NOT_TRACK env vars)
  * - Non-essential traffic disabled
  *
  * Note: Unlike BigQuery metrics, event logging does NOT check organization-level
  * metrics opt-out via API. It follows the same pattern as Statsig event logging.
  */
 export function is1PEventLoggingEnabled(): boolean {
-  // Respect standard analytics opt-outs
+  // Respect standard analytics opt-outs (including user env-var opt-outs)
   return !isAnalyticsDisabled()
 }
 

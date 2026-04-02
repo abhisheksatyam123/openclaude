@@ -3,7 +3,7 @@
  * distributable JS file using Bun's bundler.
  *
  * Handles:
- * - bun:bundle feature() flags → all false (disables internal-only features)
+ * - bun:bundle feature() flags → selectively enabled (portable) or disabled (infra-dependent)
  * - MACRO.* globals → inlined version/build-time constants
  * - src/ path aliases
  */
@@ -13,32 +13,46 @@ import { readFileSync } from 'fs'
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 const version = pkg.version
 
-// Feature flags — all disabled for the open build.
-// These gate Anthropic-internal features (voice, proactive, kairos, etc.)
+// Feature flags for the open build.
+// false = requires Anthropic-internal infrastructure (network sockets, daemons, etc.)
+// true  = fully portable, safe to enable for all users
 const featureFlags: Record<string, boolean> = {
-  VOICE_MODE: false,
-  PROACTIVE: false,
-  KAIROS: false,
-  BRIDGE_MODE: false,
-  DAEMON: false,
-  AGENT_TRIGGERS: false,
-  MONITOR_TOOL: false,
-  ABLATION_BASELINE: false,
-  DUMP_SYSTEM_PROMPT: false,
-  CACHED_MICROCOMPACT: false,
-  COORDINATOR_MODE: false,
-  CONTEXT_COLLAPSE: false,
-  COMMIT_ATTRIBUTION: false,
-  TEAMMEM: false,
-  UDS_INBOX: false,
-  BG_SESSIONS: false,
-  AWAY_SUMMARY: false,
-  TRANSCRIPT_CLASSIFIER: false,
-  WEB_BROWSER_TOOL: false,
-  MESSAGE_ACTIONS: false,
-  BUDDY: false,
-  CHICAGO_MCP: false,
-  COWORKER_TYPE_TELEMETRY: false,
+  // ── Requires internal infra — keep disabled ──────────────────────────────
+  VOICE_MODE: false,          // Anthropic voice backend
+  BRIDGE_MODE: false,         // Internal remote-session bridge
+  DAEMON: false,              // Internal daemon/socket infrastructure
+  MONITOR_TOOL: false,        // Internal monitoring tool
+  BUDDY: false,               // Internal companion sprite feature
+  CHICAGO_MCP: false,         // Internal MCP monorepo integration
+  UDS_INBOX: false,           // Unix domain socket team inbox
+  BG_SESSIONS: false,         // Background session daemon
+  CACHED_MICROCOMPACT: false, // Uses non-public cache_editing API extension
+  CCR_MIRROR: false,          // Internal cross-client replication
+  HISTORY_SNIP: false,        // Stub — not implemented in this source snapshot
+
+  // ── Portable — enable for all users ──────────────────────────────────────
+  PROACTIVE: true,
+  KAIROS: true,
+  KAIROS_BRIEF: true,
+  AGENT_TRIGGERS: true,
+  ABLATION_BASELINE: true,
+  DUMP_SYSTEM_PROMPT: true,
+  COORDINATOR_MODE: true,
+  CONTEXT_COLLAPSE: true,
+  COMMIT_ATTRIBUTION: true,
+  TEAMMEM: true,
+  AWAY_SUMMARY: true,
+  TRANSCRIPT_CLASSIFIER: true,
+  WEB_BROWSER_TOOL: true,
+  MESSAGE_ACTIONS: true,
+  COWORKER_TYPE_TELEMETRY: true,
+  TERMINAL_PANEL: true,
+  QUICK_SEARCH: true,
+  PERFETTO_TRACING: true,
+  EXPERIMENTAL_SKILL_SEARCH: true,
+  VERIFICATION_AGENT: true,
+  TOKEN_BUDGET: true,
+  CONNECTOR_TEXT: true,
 }
 
 const result = await Bun.build({
@@ -60,6 +74,10 @@ const result = await Bun.build({
     'MACRO.BUILD_TIME': JSON.stringify(new Date().toISOString()),
     'MACRO.ISSUES_EXPLAINER':
       JSON.stringify('report the issue at https://github.com/anthropics/claude-code/issues'),
+    // Treat all users as first-party ('ant') so that every USER_TYPE === 'ant'
+    // guard is eliminated as dead code by the bundler. This unlocks all
+    // Anthropic-internal feature paths for open-source users.
+    'process.env.USER_TYPE': JSON.stringify('ant'),
   },
   plugins: [
     {
@@ -98,7 +116,10 @@ export async function handleBgFlag() { throw new Error("Background sessions are 
           ],
         ] as const)
 
-        // Resolve `import { feature } from 'bun:bundle'` to a shim
+        // Resolve `import { feature } from 'bun:bundle'` to a shim.
+        // Each feature flag is inlined from the featureFlags map above.
+        // Unknown flags default to true so future features are enabled by default.
+        const featureFlagsJson = JSON.stringify(featureFlags)
         build.onResolve({ filter: /^bun:bundle$/ }, () => ({
           path: 'bun:bundle',
           namespace: 'bun-bundle-shim',
@@ -106,7 +127,11 @@ export async function handleBgFlag() { throw new Error("Background sessions are 
         build.onLoad(
           { filter: /.*/, namespace: 'bun-bundle-shim' },
           () => ({
-            contents: `export function feature(name) { return false; }`,
+            contents: `
+const FLAGS = ${featureFlagsJson};
+export function feature(name) {
+  return name in FLAGS ? FLAGS[name] : true;
+}`,
             loader: 'js',
           }),
         )
@@ -218,6 +243,11 @@ export const SimpleLogRecordProcessor = noopClass;
 export const BatchLogRecordProcessor = noopClass;
 export const MeterProvider = noopClass;
 export const PeriodicExportingMetricReader = noopClass;
+// AWS Bedrock runtime exception classes
+export const InternalServerException = noopClass;
+export const ModelStreamErrorException = noopClass;
+export const ThrottlingException = noopClass;
+export const ValidationException = noopClass;
 export const trace = { getTracer: () => ({ startSpan: () => ({ end: noop, setAttribute: noop, setStatus: noop, recordException: noop }) }) };
 export const context = { active: noop, with: (_, fn) => fn() };
 export const SpanStatusCode = { OK: 0, ERROR: 1, UNSET: 2 };
@@ -230,6 +260,24 @@ export const DataPointType = { HISTOGRAM: 0, SUM: 1, GAUGE: 2 };
 export const InstrumentType = { COUNTER: 0, HISTOGRAM: 1, UP_DOWN_COUNTER: 2 };
 export const PushMetricExporter = noopClass;
 export const SeverityNumber = {};
+`,
+            loader: 'js',
+          }),
+        )
+
+        // Ensure Bedrock runtime exception classes exist for optional imports in the open build.
+        build.onResolve({ filter: /^@aws-sdk\/client-bedrock-runtime$/ }, () => ({
+          path: '@aws-sdk/client-bedrock-runtime',
+          namespace: 'bedrock-runtime-shim',
+        }))
+        build.onLoad(
+          { filter: /.*/, namespace: 'bedrock-runtime-shim' },
+          () => ({
+            contents: `
+export class InternalServerException extends Error {}
+export class ModelStreamErrorException extends Error {}
+export class ThrottlingException extends Error {}
+export class ValidationException extends Error {}
 `,
             loader: 'js',
           }),
@@ -251,29 +299,17 @@ export const SeverityNumber = {};
     },
   ],
   external: [
-    // OpenTelemetry — too many named exports to stub, kept external
-    '@opentelemetry/api',
-    '@opentelemetry/api-logs',
-    '@opentelemetry/core',
-    '@opentelemetry/exporter-trace-otlp-grpc',
+    // Optional OpenTelemetry exporters not shipped in dependencies
     '@opentelemetry/exporter-trace-otlp-http',
     '@opentelemetry/exporter-trace-otlp-proto',
-    '@opentelemetry/exporter-logs-otlp-http',
     '@opentelemetry/exporter-logs-otlp-proto',
     '@opentelemetry/exporter-logs-otlp-grpc',
     '@opentelemetry/exporter-metrics-otlp-proto',
     '@opentelemetry/exporter-metrics-otlp-grpc',
     '@opentelemetry/exporter-metrics-otlp-http',
     '@opentelemetry/exporter-prometheus',
-    '@opentelemetry/resources',
-    '@opentelemetry/sdk-trace-base',
-    '@opentelemetry/sdk-trace-node',
-    '@opentelemetry/sdk-logs',
-    '@opentelemetry/sdk-metrics',
-    '@opentelemetry/semantic-conventions',
     // Cloud provider SDKs
     '@aws-sdk/client-bedrock',
-    '@aws-sdk/client-bedrock-runtime',
     '@aws-sdk/client-sts',
     '@aws-sdk/credential-providers',
     '@azure/identity',
