@@ -31,9 +31,9 @@ const featureFlags: Record<string, boolean> = {
   HISTORY_SNIP: false,        // Stub — not implemented in this source snapshot
 
   // ── Portable — enable for all users ──────────────────────────────────────
-  PROACTIVE: true,
-  KAIROS: true,
-  KAIROS_BRIEF: true,
+  PROACTIVE: false,           // Requires Anthropic-internal proactive backend (src/proactive/ missing)
+  KAIROS: false,              // Requires Anthropic-internal Kairos backend (src/proactive/ missing)
+  KAIROS_BRIEF: false,        // Same — depends on KAIROS infrastructure
   AGENT_TRIGGERS: true,
   ABLATION_BASELINE: true,
   DUMP_SYSTEM_PROMPT: true,
@@ -49,7 +49,7 @@ const featureFlags: Record<string, boolean> = {
   TERMINAL_PANEL: true,
   QUICK_SEARCH: true,
   PERFETTO_TRACING: true,
-  EXPERIMENTAL_SKILL_SEARCH: true,
+  EXPERIMENTAL_SKILL_SEARCH: false, // Requires missing src/tools/DiscoverSkillsTool/ + src/services/skillSearch/
   VERIFICATION_AGENT: true,
   TOKEN_BUDGET: true,
   CONNECTOR_TEXT: true,
