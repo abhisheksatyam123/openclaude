@@ -14,6 +14,8 @@ export type FrontmatterData = {
   // Memory type: 'user', 'feedback', 'project', or 'reference'
   // Only applicable to memory files; narrowed via parseMemoryType() in src/memdir/memoryTypes.ts
   type?: string | null
+  // Optional ranking hint for memory selection (0..1).
+  confidence?: number | string | null
   'argument-hint'?: string | null
   when_to_use?: string | null
   version?: string | null

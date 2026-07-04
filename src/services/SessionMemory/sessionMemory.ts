@@ -6,7 +6,7 @@
 
 import { writeFile } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
-import { getIsRemoteMode } from '../../bootstrap/state.js'
+import { getIsRemoteMode, getLastInteractionTime } from '../../bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { getSystemContext, getUserContext } from '../../context.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -48,14 +48,17 @@ import {
 import {
   DEFAULT_SESSION_MEMORY_CONFIG,
   getSessionMemoryConfig,
+  getIdleTimeThresholdMs,
   getToolCallsBetweenUpdates,
   hasMetInitializationThreshold,
   hasMetUpdateThreshold,
+  isIdleTimeTriggerEnabled,
   isSessionMemoryInitialized,
   markExtractionCompleted,
   markExtractionStarted,
   markSessionMemoryInitialized,
   recordExtractionTokenCount,
+  shouldCoalesceTrigger,
   type SessionMemoryConfig,
   setLastSummarizedMessageId,
   setSessionMemoryConfig,
@@ -131,13 +134,20 @@ function countToolCallsSince(
   return toolCallCount
 }
 
-export function shouldExtractMemory(messages: Message[]): boolean {
+type SessionMemoryTriggerMode = 'threshold' | 'idle'
+
+type SessionMemoryTriggerDecision = {
+  shouldExtract: boolean
+  mode?: SessionMemoryTriggerMode
+}
+
+export function shouldExtractMemory(messages: Message[]): SessionMemoryTriggerDecision {
   // Check if we've met the initialization threshold
   // Uses total context window tokens (same as autocompact) for consistent behavior
   const currentTokenCount = tokenCountWithEstimation(messages)
   if (!isSessionMemoryInitialized()) {
     if (!hasMetInitializationThreshold(currentTokenCount)) {
-      return false
+      return { shouldExtract: false }
     }
     markSessionMemoryInitialized()
   }
@@ -145,6 +155,9 @@ export function shouldExtractMemory(messages: Message[]): boolean {
   // Check if we've met the minimum tokens between updates threshold
   // Uses context window growth since last extraction (same metric as init threshold)
   const hasMetTokenThreshold = hasMetUpdateThreshold(currentTokenCount)
+  if (!hasMetTokenThreshold) {
+    return { shouldExtract: false }
+  }
 
   // Check if we've met the tool calls threshold
   const toolCallsSinceLastUpdate = countToolCallsSince(
@@ -157,27 +170,42 @@ export function shouldExtractMemory(messages: Message[]): boolean {
   // Check if the last assistant turn has no tool calls (safe to extract)
   const hasToolCallsInLastTurn = hasToolCallsInLastAssistantTurn(messages)
 
-  // Trigger extraction when:
-  // 1. Both thresholds are met (tokens AND tool calls), OR
-  // 2. No tool calls in last turn AND token threshold is met
-  //    (to ensure we extract at natural conversation breaks)
-  //
-  // IMPORTANT: The token threshold (minimumTokensBetweenUpdate) is ALWAYS required.
-  // Even if the tool call threshold is met, extraction won't happen until the
-  // token threshold is also satisfied. This prevents excessive extractions.
-  const shouldExtract =
-    (hasMetTokenThreshold && hasMetToolCallThreshold) ||
-    (hasMetTokenThreshold && !hasToolCallsInLastTurn)
+  const idleTriggerEnabled = isIdleTimeTriggerEnabled()
 
-  if (shouldExtract) {
-    const lastMessage = messages[messages.length - 1]
-    if (lastMessage?.uuid) {
-      lastMemoryMessageUuid = lastMessage.uuid
-    }
-    return true
+  // Backward-compatible threshold behavior:
+  // - when idle trigger is disabled: keep existing natural-break extraction
+  // - when idle trigger is enabled: require tool-call threshold for threshold mode
+  const shouldExtractByThreshold = idleTriggerEnabled
+    ? hasMetToolCallThreshold
+    : hasMetToolCallThreshold || !hasToolCallsInLastTurn
+
+  const idleTimeMs = Date.now() - getLastInteractionTime()
+  const shouldExtractByIdle =
+    idleTriggerEnabled &&
+    idleTimeMs >= getIdleTimeThresholdMs() &&
+    !hasToolCallsInLastTurn
+
+  let mode: SessionMemoryTriggerMode | undefined
+  if (shouldExtractByThreshold) {
+    mode = 'threshold'
+  } else if (shouldExtractByIdle) {
+    mode = 'idle'
   }
 
-  return false
+  if (!mode) {
+    return { shouldExtract: false }
+  }
+
+  if (shouldCoalesceTrigger()) {
+    return { shouldExtract: false }
+  }
+
+  const lastMessage = messages[messages.length - 1]
+  if (lastMessage?.uuid) {
+    lastMemoryMessageUuid = lastMessage.uuid
+  }
+
+  return { shouldExtract: true, mode }
 }
 
 async function setupSessionMemoryFile(
@@ -259,6 +287,18 @@ const initSessionMemoryConfigIfNeeded = memoize((): void => {
       remoteConfig.toolCallsBetweenUpdates > 0
         ? remoteConfig.toolCallsBetweenUpdates
         : DEFAULT_SESSION_MEMORY_CONFIG.toolCallsBetweenUpdates,
+    idleTimeTriggerEnabled:
+      remoteConfig.idleTimeTriggerEnabled ??
+      DEFAULT_SESSION_MEMORY_CONFIG.idleTimeTriggerEnabled,
+    idleTimeThresholdMs:
+      remoteConfig.idleTimeThresholdMs && remoteConfig.idleTimeThresholdMs > 0
+        ? remoteConfig.idleTimeThresholdMs
+        : DEFAULT_SESSION_MEMORY_CONFIG.idleTimeThresholdMs,
+    triggerCoalesceWindowMs:
+      remoteConfig.triggerCoalesceWindowMs &&
+      remoteConfig.triggerCoalesceWindowMs > 0
+        ? remoteConfig.triggerCoalesceWindowMs
+        : DEFAULT_SESSION_MEMORY_CONFIG.triggerCoalesceWindowMs,
   }
   setSessionMemoryConfig(config)
 })
@@ -293,60 +333,67 @@ const extractSessionMemory = sequential(async function (
   // Initialize config from remote (lazy, only once)
   initSessionMemoryConfigIfNeeded()
 
-  if (!shouldExtractMemory(messages)) {
+  const triggerDecision = shouldExtractMemory(messages)
+  if (!triggerDecision.shouldExtract) {
     return
   }
 
   markExtractionStarted()
 
-  // Create isolated context for setup to avoid polluting parent's cache
-  const setupContext = createSubagentContext(toolUseContext)
+  try {
+    // Create isolated context for setup to avoid polluting parent's cache
+    const setupContext = createSubagentContext(toolUseContext)
 
-  // Set up file system and read current state with isolated context
-  const { memoryPath, currentMemory } =
-    await setupSessionMemoryFile(setupContext)
+    // Set up file system and read current state with isolated context
+    const { memoryPath, currentMemory } =
+      await setupSessionMemoryFile(setupContext)
 
-  // Create extraction message
-  const userPrompt = await buildSessionMemoryUpdatePrompt(
-    currentMemory,
-    memoryPath,
-  )
+    // Create extraction message
+    const userPrompt = await buildSessionMemoryUpdatePrompt(
+      currentMemory,
+      memoryPath,
+    )
 
-  // Run session memory extraction using runForkedAgent for prompt caching
-  // runForkedAgent creates an isolated context to prevent mutation of parent state
-  // Pass setupContext.readFileState so the forked agent can edit the memory file
-  await runForkedAgent({
-    promptMessages: [createUserMessage({ content: userPrompt })],
-    cacheSafeParams: createCacheSafeParams(context),
-    canUseTool: createMemoryFileCanUseTool(memoryPath),
-    querySource: 'session_memory',
-    forkLabel: 'session_memory',
-    overrides: { readFileState: setupContext.readFileState },
-  })
+    // Run session memory extraction using runForkedAgent for prompt caching
+    // runForkedAgent creates an isolated context to prevent mutation of parent state
+    // Pass setupContext.readFileState so the forked agent can edit the memory file
+    await runForkedAgent({
+      promptMessages: [createUserMessage({ content: userPrompt })],
+      cacheSafeParams: createCacheSafeParams(context),
+      canUseTool: createMemoryFileCanUseTool(memoryPath),
+      querySource: 'session_memory',
+      forkLabel: 'session_memory',
+      overrides: { readFileState: setupContext.readFileState },
+    })
 
-  // Log extraction event for tracking frequency
-  // Use the token usage from the last message in the conversation
-  const lastMessage = messages[messages.length - 1]
-  const usage = lastMessage ? getTokenUsage(lastMessage) : undefined
-  const config = getSessionMemoryConfig()
-  logEvent('tengu_session_memory_extraction', {
-    input_tokens: usage?.input_tokens,
-    output_tokens: usage?.output_tokens,
-    cache_read_input_tokens: usage?.cache_read_input_tokens ?? undefined,
-    cache_creation_input_tokens:
-      usage?.cache_creation_input_tokens ?? undefined,
-    config_min_message_tokens_to_init: config.minimumMessageTokensToInit,
-    config_min_tokens_between_update: config.minimumTokensBetweenUpdate,
-    config_tool_calls_between_updates: config.toolCallsBetweenUpdates,
-  })
+    // Log extraction event for tracking frequency
+    // Use the token usage from the last message in the conversation
+    const lastMessage = messages[messages.length - 1]
+    const usage = lastMessage ? getTokenUsage(lastMessage) : undefined
+    const config = getSessionMemoryConfig()
+    logEvent('tengu_session_memory_extraction', {
+      trigger_mode: triggerDecision.mode,
+      input_tokens: usage?.input_tokens,
+      output_tokens: usage?.output_tokens,
+      cache_read_input_tokens: usage?.cache_read_input_tokens ?? undefined,
+      cache_creation_input_tokens:
+        usage?.cache_creation_input_tokens ?? undefined,
+      config_min_message_tokens_to_init: config.minimumMessageTokensToInit,
+      config_min_tokens_between_update: config.minimumTokensBetweenUpdate,
+      config_tool_calls_between_updates: config.toolCallsBetweenUpdates,
+      config_idle_time_trigger_enabled: config.idleTimeTriggerEnabled,
+      config_idle_time_threshold_ms: config.idleTimeThresholdMs,
+      config_trigger_coalesce_window_ms: config.triggerCoalesceWindowMs,
+    })
 
-  // Record the context size at extraction for tracking minimumTokensBetweenUpdate
-  recordExtractionTokenCount(tokenCountWithEstimation(messages))
+    // Record the context size at extraction for tracking minimumTokensBetweenUpdate
+    recordExtractionTokenCount(tokenCountWithEstimation(messages))
 
-  // Update lastSummarizedMessageId after successful completion
-  updateLastSummarizedMessageIdIfSafe(messages)
-
-  markExtractionCompleted()
+    // Update lastSummarizedMessageId after successful completion
+    updateLastSummarizedMessageIdIfSafe(messages)
+  } finally {
+    markExtractionCompleted()
+  }
 })
 
 /**

@@ -7,6 +7,7 @@
  *
  * Supports: OpenAI, Azure OpenAI, Ollama, LM Studio, OpenRouter,
  * Together, Groq, Fireworks, DeepSeek, Mistral, and any OpenAI-compatible API.
+ * Also used for qgenie and qpilot internal Qualcomm providers.
  *
  * Environment variables:
  *   CLAUDE_CODE_USE_OPENAI=1          — enable this provider
@@ -14,6 +15,8 @@
  *   OPENAI_BASE_URL=http://...        — base URL (default: https://api.openai.com/v1)
  *   OPENAI_MODEL=gpt-4o              — default model override
  *   CODEX_API_KEY / ~/.codex/auth.json — Codex auth for codexplan/codexspark
+ *   OPENAI_REQUEST_TIMEOUT_MS        — per-attempt fetch timeout in ms (default: 60000)
+ *   OPENAI_MAX_RETRIES               — max retry attempts for transient errors (default: 3)
  */
 
 import {
@@ -29,6 +32,105 @@ import {
   resolveCodexApiCredentials,
   resolveProviderRequest,
 } from './providerConfig.js'
+
+// ---------------------------------------------------------------------------
+// Retry & timeout constants for OpenAI-compatible providers (qgenie, qpilot, etc.)
+// ---------------------------------------------------------------------------
+
+/** Per-attempt fetch timeout in milliseconds. Override with OPENAI_REQUEST_TIMEOUT_MS. */
+const OPENAI_REQUEST_TIMEOUT_MS = (() => {
+  const raw = parseInt(process.env.OPENAI_REQUEST_TIMEOUT_MS ?? '', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : 60_000
+})()
+
+/** Maximum number of retry attempts for transient errors. Override with OPENAI_MAX_RETRIES. */
+const OPENAI_MAX_RETRIES = (() => {
+  const raw = parseInt(process.env.OPENAI_MAX_RETRIES ?? '', 10)
+  return Number.isFinite(raw) && raw >= 0 ? raw : 3
+})()
+
+/** Base delay for exponential backoff in milliseconds. Doubles each attempt, capped at 32s. */
+const OPENAI_BACKOFF_BASE_MS = 500
+
+/** HTTP status codes that are safe to retry. */
+const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 529])
+
+/**
+ * Returns true if this HTTP status should be retried.
+ * 429 = rate limited, 5xx = server-side transient errors.
+ */
+function isRetryableStatus(status: number): boolean {
+  return RETRYABLE_STATUS_CODES.has(status)
+}
+
+/**
+ * Computes exponential backoff delay with ±25% jitter.
+ * attempt is 1-based. Respects Retry-After header if present.
+ */
+function computeBackoffMs(
+  attempt: number,
+  retryAfterHeader: string | null,
+): number {
+  if (retryAfterHeader) {
+    const seconds = parseInt(retryAfterHeader, 10)
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return seconds * 1000
+    }
+  }
+  const base = Math.min(OPENAI_BACKOFF_BASE_MS * Math.pow(2, attempt - 1), 32_000)
+  const jitter = Math.random() * 0.25 * base
+  return Math.round(base + jitter)
+}
+
+/**
+ * Sleeps for the given number of milliseconds, honouring the optional AbortSignal.
+ * Resolves immediately if the signal is already aborted.
+ */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Request was aborted.'))
+      return
+    }
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(new Error('Request was aborted.'))
+    })
+  })
+}
+
+/**
+ * Wraps fetch with a per-attempt timeout using AbortController.
+ * The caller's AbortSignal (if any) is also respected — whichever fires first wins.
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  callerSignal?: AbortSignal,
+): Promise<Response> {
+  const timeoutController = new AbortController()
+  const timer = setTimeout(
+    () => timeoutController.abort(new Error(`Request timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  )
+
+  // Combine caller signal and our timeout signal
+  const onCallerAbort = () => timeoutController.abort(new Error('Request was aborted.'))
+  callerSignal?.addEventListener('abort', onCallerAbort)
+
+  try {
+    const response = await fetch(url, {
+      ...init,
+      signal: timeoutController.signal,
+    })
+    return response
+  } finally {
+    clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Types — minimal subset of Anthropic SDK types we need to produce
@@ -684,19 +786,82 @@ class OpenAIShimMessages {
       headers.Authorization = `Bearer ${apiKey}`
     }
 
-    const response = await fetch(`${request.baseUrl}/chat/completions`, {
+    const url = `${request.baseUrl}/chat/completions`
+    const fetchInit: RequestInit = {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: options?.signal,
-    })
-
-    if (!response.ok) {
-      const errorBody = await response.text().catch(() => 'unknown error')
-      throw new Error(`OpenAI API error ${response.status}: ${errorBody}`)
     }
 
-    return response
+    // Exponential backoff retry loop with per-attempt timeout.
+    // Streaming requests are only retried on connection/timeout failures before
+    // any bytes are received — once the stream starts we must not retry because
+    // we cannot resume a partial stream.
+    let lastError: unknown
+    for (let attempt = 1; attempt <= OPENAI_MAX_RETRIES + 1; attempt++) {
+      if (options?.signal?.aborted) {
+        throw new Error('Request was aborted.')
+      }
+
+      try {
+        const response = await fetchWithTimeout(
+          url,
+          fetchInit,
+          OPENAI_REQUEST_TIMEOUT_MS,
+          options?.signal,
+        )
+
+        if (!response.ok) {
+          // For streaming requests we cannot retry after a response body has
+          // started, but at this point we only have the HTTP status — no body
+          // bytes consumed yet — so it is safe to retry or throw.
+          if (isRetryableStatus(response.status) && attempt <= OPENAI_MAX_RETRIES) {
+            const retryAfter = response.headers.get('retry-after')
+            const delayMs = computeBackoffMs(attempt, retryAfter)
+            await sleep(delayMs, options?.signal)
+            continue
+          }
+          const errorBody = await response.text().catch(() => 'unknown error')
+          throw new Error(`OpenAI API error ${response.status}: ${errorBody}`)
+        }
+
+        return response
+      } catch (error) {
+        // Propagate abort / user cancellation immediately — never retry these.
+        if (
+          options?.signal?.aborted ||
+          (error instanceof Error && error.message === 'Request was aborted.')
+        ) {
+          throw error
+        }
+
+        lastError = error
+
+        const isTimeout =
+          error instanceof Error &&
+          (error.message.includes('timed out') || error.name === 'TimeoutError')
+
+        const isNetworkError =
+          error instanceof TypeError ||
+          (error instanceof Error &&
+            (error.message.includes('ECONNRESET') ||
+              error.message.includes('ECONNREFUSED') ||
+              error.message.includes('EPIPE') ||
+              error.message.includes('fetch failed')))
+
+        if ((isTimeout || isNetworkError) && attempt <= OPENAI_MAX_RETRIES) {
+          const delayMs = computeBackoffMs(attempt, null)
+          await sleep(delayMs, options?.signal)
+          continue
+        }
+
+        // Non-retryable error — propagate immediately.
+        throw error
+      }
+    }
+
+    // All attempts exhausted
+    throw lastError ?? new Error('OpenAI request failed after all retry attempts')
   }
 
   private _convertNonStreamingResponse(

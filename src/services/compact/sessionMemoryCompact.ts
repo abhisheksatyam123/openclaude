@@ -60,6 +60,13 @@ export const DEFAULT_SM_COMPACT_CONFIG: SessionMemoryCompactConfig = {
   maxTokens: 40_000,
 }
 
+// Hard cap for session-memory payload inserted into compact summary.
+// This provides a bounded safeguard against future memory-manifest additions
+// (including ranking/distillation metadata) causing runaway compact growth.
+export const MAX_SESSION_MEMORY_COMPACT_CHARS = 32_000
+export const SESSION_MEMORY_BUDGET_TRUNCATION_MARKER =
+  '[... session memory truncated for compact token budget ...]'
+
 // Current configuration (starts with defaults)
 let smCompactConfig: SessionMemoryCompactConfig = {
   ...DEFAULT_SM_COMPACT_CONFIG,
@@ -434,6 +441,20 @@ export function shouldUseSessionMemoryCompaction(): boolean {
 /**
  * Create a CompactionResult from session memory
  */
+export function clampSessionMemoryForCompactBudget(sessionMemory: string): {
+  normalizedContent: string
+  wasTruncated: boolean
+} {
+  if (sessionMemory.length <= MAX_SESSION_MEMORY_COMPACT_CHARS) {
+    return { normalizedContent: sessionMemory, wasTruncated: false }
+  }
+
+  return {
+    normalizedContent: `${sessionMemory.slice(0, MAX_SESSION_MEMORY_COMPACT_CHARS).trimEnd()}\n\n${SESSION_MEMORY_BUDGET_TRUNCATION_MARKER}`,
+    wasTruncated: true,
+  }
+}
+
 function createCompactionResultFromSessionMemory(
   messages: Message[],
   sessionMemory: string,
@@ -456,21 +477,24 @@ function createCompactionResultFromSessionMemory(
     ].sort()
   }
 
-  // Truncate oversized sections to prevent session memory from consuming
-  // the entire post-compact token budget
-  const { truncatedContent, wasTruncated } =
+  // First trim oversized sections, then enforce an absolute compact payload cap.
+  // This keeps SM-compact bounded even if new metadata fields (for example,
+  // ranking/distillation signals) are added to memory content later.
+  const { truncatedContent, wasTruncated: sectionTruncated } =
     truncateSessionMemoryForCompact(sessionMemory)
+  const { normalizedContent, wasTruncated: budgetTruncated } =
+    clampSessionMemoryForCompactBudget(truncatedContent)
 
   let summaryContent = getCompactUserSummaryMessage(
-    truncatedContent,
+    normalizedContent,
     true,
     transcriptPath,
     true,
   )
 
-  if (wasTruncated) {
+  if (sectionTruncated || budgetTruncated) {
     const memoryPath = getSessionMemoryPath()
-    summaryContent += `\n\nSome session memory sections were truncated for length. The full session memory can be viewed at: ${memoryPath}`
+    summaryContent += `\n\nSome session memory sections were truncated for compact size limits. The full session memory can be viewed at: ${memoryPath}`
   }
 
   const summaryMessages = [

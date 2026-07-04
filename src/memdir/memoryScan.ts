@@ -16,6 +16,38 @@ export type MemoryHeader = {
   mtimeMs: number
   description: string | null
   type: MemoryType | undefined
+  rankingSignals?: MemoryRankingSignals
+}
+
+export type MemoryRankingSignals = {
+  confidence: number | null
+  linkDensity: number | null
+  actionability: number | null
+}
+
+export type FormatMemoryManifestOptions = {
+  includeRankingSignals?: boolean
+}
+
+function parseBoundedSignal(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null
+  }
+  if (value < 0) return 0
+  if (value > 1) return 1
+  return value
+}
+
+function extractRankingSignals(frontmatter: Record<string, unknown>): MemoryRankingSignals {
+  return {
+    confidence: parseBoundedSignal(frontmatter.confidence),
+    linkDensity: parseBoundedSignal(frontmatter.link_density),
+    actionability: parseBoundedSignal(frontmatter.actionability),
+  }
+}
+
+function formatSignal(value: number | null): string {
+  return value === null ? 'n/a' : value.toFixed(2)
 }
 
 const MAX_MEMORY_FILES = 200
@@ -59,6 +91,7 @@ export async function scanMemoryFiles(
           mtimeMs,
           description: frontmatter.description || null,
           type: parseMemoryType(frontmatter.type),
+          rankingSignals: extractRankingSignals(frontmatter),
         }
       }),
     )
@@ -81,14 +114,20 @@ export async function scanMemoryFiles(
  * [type] filename (timestamp): description. Used by both the recall
  * selector prompt and the extraction-agent prompt.
  */
-export function formatMemoryManifest(memories: MemoryHeader[]): string {
+export function formatMemoryManifest(
+  memories: MemoryHeader[],
+  options: FormatMemoryManifestOptions = {},
+): string {
   return memories
     .map(m => {
       const tag = m.type ? `[${m.type}] ` : ''
       const ts = new Date(m.mtimeMs).toISOString()
+      const rankingSignals = options.includeRankingSignals
+        ? ` [signals confidence=${formatSignal(m.rankingSignals?.confidence ?? null)} link_density=${formatSignal(m.rankingSignals?.linkDensity ?? null)} actionability=${formatSignal(m.rankingSignals?.actionability ?? null)}]`
+        : ''
       return m.description
-        ? `- ${tag}${m.filename} (${ts}): ${m.description}`
-        : `- ${tag}${m.filename} (${ts})`
+        ? `- ${tag}${m.filename} (${ts})${rankingSignals}: ${m.description}`
+        : `- ${tag}${m.filename} (${ts})${rankingSignals}`
     })
     .join('\n')
 }

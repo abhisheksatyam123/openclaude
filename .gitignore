@@ -5,3 +5,11 @@ dist/
 .env.*
 .openclaude-profile.json
 reports/
+
+# Local config & state files
+.clangd-mcp-state.json
+.clangd-mcp.json
+.claude/
+docker-compose.intelligence.local.yml
+gitlawb-openclaude-*.tgz
+opencode.json

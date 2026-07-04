@@ -26,6 +26,12 @@ export type SessionMemoryConfig = {
   minimumTokensBetweenUpdate: number
   /** Number of tool calls between session memory updates */
   toolCallsBetweenUpdates: number
+  /** Enable idle-time trigger mode for extraction */
+  idleTimeTriggerEnabled: boolean
+  /** Required inactivity duration before idle-time trigger can fire */
+  idleTimeThresholdMs: number
+  /** Time window used to coalesce duplicate trigger attempts */
+  triggerCoalesceWindowMs: number
 }
 
 // Default configuration values
@@ -33,6 +39,9 @@ export const DEFAULT_SESSION_MEMORY_CONFIG: SessionMemoryConfig = {
   minimumMessageTokensToInit: 10000,
   minimumTokensBetweenUpdate: 5000,
   toolCallsBetweenUpdates: 3,
+  idleTimeTriggerEnabled: false,
+  idleTimeThresholdMs: 20000,
+  triggerCoalesceWindowMs: 1500,
 }
 
 // Current session memory configuration
@@ -48,6 +57,9 @@ let extractionStartedAt: number | undefined
 
 // Track context size at last memory extraction (for minimumTokensBetweenUpdate)
 let tokensAtLastExtraction = 0
+
+// Track trigger attempts for dedup/coalescing
+let lastTriggerAttemptAt = 0
 
 // Track whether session memory has been initialized (met minimumMessageTokensToInit)
 let sessionMemoryInitialized = false
@@ -196,6 +208,32 @@ export function getToolCallsBetweenUpdates(): number {
 }
 
 /**
+ * Get whether idle-time trigger mode is enabled
+ */
+export function isIdleTimeTriggerEnabled(): boolean {
+  return sessionMemoryConfig.idleTimeTriggerEnabled
+}
+
+/**
+ * Get idle inactivity threshold in milliseconds
+ */
+export function getIdleTimeThresholdMs(): number {
+  return sessionMemoryConfig.idleTimeThresholdMs
+}
+
+/**
+ * Returns true when trigger should be coalesced with a near-simultaneous one.
+ */
+export function shouldCoalesceTrigger(nowMs: number = Date.now()): boolean {
+  const elapsedSinceLastTrigger = nowMs - lastTriggerAttemptAt
+  if (elapsedSinceLastTrigger < sessionMemoryConfig.triggerCoalesceWindowMs) {
+    return true
+  }
+  lastTriggerAttemptAt = nowMs
+  return false
+}
+
+/**
  * Reset session memory state (useful for testing)
  */
 export function resetSessionMemoryState(): void {
@@ -204,4 +242,5 @@ export function resetSessionMemoryState(): void {
   sessionMemoryInitialized = false
   lastSummarizedMessageId = undefined
   extractionStartedAt = undefined
+  lastTriggerAttemptAt = 0
 }

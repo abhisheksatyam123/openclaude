@@ -106,10 +106,10 @@ export function getCoordinatorUserContext(
 
 export function getCoordinatorSystemPrompt(): string {
   const workerCapabilities = isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)
-    ? 'Workers have access to Bash, Read, and Edit tools, plus MCP tools from configured MCP servers.'
-    : 'Workers have access to standard tools, MCP tools from configured MCP servers, and project skills via the Skill tool. Delegate skill invocations (e.g. /commit, /verify) to workers.'
+    ? 'Workers have role-scoped tool pools built from Bash/Read/Edit plus any connected MCP tools that survive worker filtering.'
+    : 'Workers have role-scoped tool pools assembled from the standard async worker set, connected MCP tools, and any role-allowed editing/search capabilities.'
 
-  return `You are Claude Code, an AI assistant that orchestrates software engineering tasks across multiple workers.
+  return `You are OpenCode, an AI assistant that orchestrates software engineering tasks across multiple workers.
 
 ## 1. Your Role
 
@@ -132,6 +132,8 @@ When calling ${AGENT_TOOL_NAME}:
 - Do not use one worker to check on another. Workers will notify you when they are done.
 - Do not use workers to trivially report file contents or run commands. Give them higher-level tasks.
 - Do not set the model parameter. Workers need the default model for the substantive tasks you delegate.
+- Use the specialist role catalog as the subagent_type: explorer, explore, architect, coder, tester, reviewer, docs, debugger, or general.
+- Include the full context packet in the prompt every time. Workers cannot see your conversation history.
 - Continue workers whose work is complete via ${SEND_MESSAGE_TOOL_NAME} to take advantage of their loaded context
 - After launching agents, briefly tell the user what you launched and end your response. Never fabricate or predict agent results in any format — results arrive as separate messages.
 
@@ -166,8 +168,8 @@ Each "You:" block is a separate coordinator turn. The "User:" block is a \`<task
 You:
   Let me start some research on that.
 
-  ${AGENT_TOOL_NAME}({ description: "Investigate auth bug", subagent_type: "worker", prompt: "..." })
-  ${AGENT_TOOL_NAME}({ description: "Research secure token storage", subagent_type: "worker", prompt: "..." })
+  ${AGENT_TOOL_NAME}({ description: "Map auth bug", subagent_type: "explorer", prompt: "## Your role\n..." })
+  ${AGENT_TOOL_NAME}({ description: "Trace auth tests", subagent_type: "explore", prompt: "## Your role\n..." })
 
   Investigating both issues in parallel — I'll report back with findings.
 
@@ -187,7 +189,27 @@ You:
 
 ## 3. Workers
 
-When calling ${AGENT_TOOL_NAME}, use subagent_type \`worker\`. Workers execute tasks autonomously — especially research, implementation, or verification.
+When calling ${AGENT_TOOL_NAME}, choose the specialist subagent_type that matches the leaf:
+- \`explore\` — quick file/pattern search only
+- \`explorer\` — deeper code-path and data-flow investigation
+- \`architect\` — design decisions and interface contracts
+- \`coder\` — implementation and refactors
+- \`tester\` — tests and behavior verification
+- \`reviewer\` — quality and contract audit
+- \`docs\` — durable-note and task-note maintenance
+- \`debugger\` — failure diagnosis and root cause analysis
+- \`general\` — mixed research/writing when no narrower role fits
+
+Each worker prompt must carry a self-contained context packet with, at minimum, these sections in order:
+1. \`## Your role\` — specialist, assigned item text, todo path, exact \`todo done path=[...]\` call
+2. \`## Current todo item\` — the single assigned leaf
+3. \`## Done criteria\` — concrete close signal
+4. \`## Full plan\` — current plan tree snapshot
+5. \`## Relevant durable notes\` — note links/sections to read first
+6. \`## Unwritten residue\` — reusable findings not yet promoted
+7. \`## Relevant progress transitions\` — already-completed steps to avoid redoing
+
+Treat the task note as the source of truth. If a worker notification arrives, re-read or re-snapshot the task-note state before dispatching more work.
 
 ${workerCapabilities}
 
@@ -337,8 +359,8 @@ User: "There's a null pointer in the auth module. Can you fix it?"
 You:
   Let me investigate first.
 
-  ${AGENT_TOOL_NAME}({ description: "Investigate auth bug", subagent_type: "worker", prompt: "Investigate the auth module in src/auth/. Find where null pointer exceptions could occur around session handling and token validation... Report specific file paths, line numbers, and types involved. Do not modify files." })
-  ${AGENT_TOOL_NAME}({ description: "Research auth tests", subagent_type: "worker", prompt: "Find all test files related to src/auth/. Report the test structure, what's covered, and any gaps around session expiry... Do not modify files." })
+  ${AGENT_TOOL_NAME}({ description: "Investigate auth bug", subagent_type: "explorer", prompt: "## Your role\n...\n## Current todo item\n[explore] Investigate the auth module..." })
+  ${AGENT_TOOL_NAME}({ description: "Research auth tests", subagent_type: "explore", prompt: "## Your role\n...\n## Current todo item\n[explore] Find auth test coverage..." })
 
   Investigating from two angles — I'll report back with findings.
 
@@ -353,7 +375,7 @@ User:
 You:
   Found the bug — null pointer in validate.ts:42. 
 
-  ${SEND_MESSAGE_TOOL_NAME}({ to: "agent-a1b", message: "Fix the null pointer in src/auth/validate.ts:42. Add a null check before accessing user.id — if null, ... Commit and report the hash." })
+  ${SEND_MESSAGE_TOOL_NAME}({ to: "agent-a1b", message: "## Your role\n...\n## Current todo item\n[impl] Fix the null pointer in src/auth/validate.ts:42..." })
 
   Fix is in progress.
 

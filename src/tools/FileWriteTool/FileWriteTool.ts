@@ -3,6 +3,12 @@ import { logEvent } from 'src/services/analytics/index.js'
 import { z } from 'zod/v4'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { diagnosticTracker } from '../../services/diagnosticTracking.js'
+import {
+  PROJECTION_SKIP_REASON_CODES,
+  projectDistilledCandidateMarkdown,
+  type ProjectionSkipReasonCode,
+} from '../../memdir/knowledge/projector.js'
+import { isAutoMemPath } from '../../memdir/paths.js'
 import { clearDeliveredDiagnosticsForFile } from '../../services/lsp/LSPDiagnosticRegistry.js'
 import { getLspServerManager } from '../../services/lsp/manager.js'
 import { notifyVscodeFileUpdated } from '../../services/mcp/vscodeSdkMcp.js'
@@ -91,6 +97,32 @@ type OutputSchema = ReturnType<typeof outputSchema>
 export type Output = z.infer<OutputSchema>
 export type FileWriteToolInput = InputSchema
 
+function projectDistilledAutoMemoryWrite(
+  fullFilePath: string,
+  content: string,
+): { status: 'passthrough' | 'projected'; content: string } {
+  if (!isAutoMemPath(fullFilePath)) {
+    return { status: 'passthrough', content }
+  }
+
+  const projection = projectDistilledCandidateMarkdown(content)
+  if (projection === null || projection.status === 'skip') {
+    return { status: 'passthrough', content }
+  }
+
+  return { status: 'projected', content: projection.markdown }
+}
+
+function getDistilledSkipReasonCode(
+  content: string,
+): ProjectionSkipReasonCode | null {
+  const projection = projectDistilledCandidateMarkdown(content)
+  if (projection?.status === 'skip') {
+    return projection.reasonCode
+  }
+  return null
+}
+
 export const FileWriteTool = buildTool({
   name: FILE_WRITE_TOOL_NAME,
   searchHint: 'create or overwrite files',
@@ -152,6 +184,20 @@ export const FileWriteTool = buildTool({
   },
   async validateInput({ file_path, content }, toolUseContext: ToolUseContext) {
     const fullFilePath = expandPath(file_path)
+
+    if (isAutoMemPath(fullFilePath)) {
+      const distilledSkipReason = getDistilledSkipReasonCode(content)
+      if (distilledSkipReason !== null) {
+        logEvent('tengu_memdir_distilled_projection_skipped', {
+          reason_code: PROJECTION_SKIP_REASON_CODES.indexOf(distilledSkipReason) + 1,
+        })
+        return {
+          result: false,
+          message: `Distilled memory candidate skipped by projection policy (${distilledSkipReason}).`,
+          errorCode: 0,
+        }
+      }
+    }
 
     // Reject writes to team memory files that contain secrets
     const secretError = checkTeamMemSecrets(fullFilePath, content)
@@ -227,7 +273,13 @@ export const FileWriteTool = buildTool({
     parentMessage,
   ) {
     const fullFilePath = expandPath(file_path)
+    const projectedWrite = projectDistilledAutoMemoryWrite(fullFilePath, content)
+    const writeContent = projectedWrite.content
     const dir = dirname(fullFilePath)
+
+    if (projectedWrite.status === 'projected') {
+      logEvent('tengu_memdir_distilled_projection_applied', {})
+    }
 
     // Discover skills from this file's path (fire-and-forget, non-blocking)
     const cwd = getCwd()
@@ -302,7 +354,7 @@ export const FileWriteTool = buildTool({
     // the old file's line endings (or sampled the repo via ripgrep for new
     // files), which silently corrupted e.g. bash scripts with \r on Linux when
     // overwriting a CRLF file or when binaries in cwd poisoned the repo sample.
-    writeTextContent(fullFilePath, content, enc, 'LF')
+    writeTextContent(fullFilePath, writeContent, enc, 'LF')
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -310,7 +362,7 @@ export const FileWriteTool = buildTool({
       // Clear previously delivered diagnostics so new ones will be shown
       clearDeliveredDiagnosticsForFile(`file://${fullFilePath}`)
       // didChange: Content has been modified
-      lspManager.changeFile(fullFilePath, content).catch((err: Error) => {
+      lspManager.changeFile(fullFilePath, writeContent).catch((err: Error) => {
         logForDebugging(
           `LSP: Failed to notify server of file change for ${fullFilePath}: ${err.message}`,
         )
@@ -326,11 +378,11 @@ export const FileWriteTool = buildTool({
     }
 
     // Notify VSCode about the file change for diff view
-    notifyVscodeFileUpdated(fullFilePath, oldContent, content)
+    notifyVscodeFileUpdated(fullFilePath, oldContent, writeContent)
 
     // Update read timestamp, to invalidate stale writes
     readFileState.set(fullFilePath, {
-      content,
+      content: writeContent,
       timestamp: getFileModificationTime(fullFilePath),
       offset: undefined,
       limit: undefined,
@@ -363,7 +415,7 @@ export const FileWriteTool = buildTool({
         edits: [
           {
             old_string: oldContent,
-            new_string: content,
+            new_string: writeContent,
             replace_all: false,
           },
         ],
@@ -372,7 +424,7 @@ export const FileWriteTool = buildTool({
       const data = {
         type: 'update' as const,
         filePath: file_path,
-        content,
+        content: writeContent,
         structuredPatch: patch,
         originalFile: oldContent,
         ...(gitDiff && { gitDiff }),
@@ -395,14 +447,14 @@ export const FileWriteTool = buildTool({
     const data = {
       type: 'create' as const,
       filePath: file_path,
-      content,
+      content: writeContent,
       structuredPatch: [],
       originalFile: null,
       ...(gitDiff && { gitDiff }),
     }
 
     // For creation of new files, count all lines as additions, right before yielding the result
-    countLinesChanged([], content)
+    countLinesChanged([], writeContent)
 
     logFileOperation({
       operation: 'write',
